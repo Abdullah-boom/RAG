@@ -44,12 +44,12 @@ from pydantic import ValidationError
 from pymongo.errors import PyMongoError
 
 from app import config as settings
-from app import order_flow, payments
+from app import order_flow, payments, tracing
 from app.agent import behaviour, intents, understand
 from app.agent.intents import ALL_TOPICS, QUESTION, add_call, prefetch_tools, tools_for, topics
 from app.cart import chosen_from_offered, pointed_item
 from app.agent.guards import (LANGUAGE_HINTS, MAX_MESSAGE_CHARS, NOT_ROMAN_URDU, REPLY_NOTES, URDU_CHAR, check_answer,
-                               detect_language, pre_check, redact_obj)
+                               detect_language, local_currency, pre_check, redact_obj)
 from app.data import repositories as repo
 from app.data.db import with_retry
 from app.retrieval import index
@@ -222,9 +222,12 @@ def _llm(model: str) -> ChatGroq:
 def _openrouter(model: str, timeout: float = 20) -> ChatOpenAI:
     """OpenRouter: an OpenAI-style API in front of many hosted models (gpt-oss-120b among them)."""
     extra = {"reasoning": {"effort": "low"}} if "gpt-oss" in model else {}  # faster; replies are short anyway
+    # Fastest host first: OpenRouter's default spreads calls over every host of the model, and a slow one took
+    # 0.5-5 s per call, once hanging past the timeout (a 33 s planner step); sorted by latency: 0.5-0.9 s.
+    extra["provider"] = {"sort": "latency"}
     return ChatOpenAI(model=model, api_key=settings.OPENROUTER_API_KEY, base_url=settings.OPENROUTER_BASE_URL,
                       temperature=settings.TEMPERATURE, max_tokens=1024, max_retries=1, timeout=timeout,
-                      extra_body=extra or None, default_headers={"X-Title": "Cheezious Assistant"})
+                      extra_body=extra, default_headers={"X-Title": "Cheezious Assistant"})
 
 
 def _retry_after(e: RateLimitError) -> float:
@@ -711,7 +714,7 @@ def _mark_missing_items(out: dict) -> dict:
 
 def post_checks(state: State, config: RunnableConfig) -> dict:
     """Price + grounding guard. One retry with feedback, then a safe fallback."""
-    draft = (state["messages"][-1].content or "").strip()
+    draft = local_currency((state["messages"][-1].content or "").strip())
     if not draft:
         # No text to check: the time budget ran out while the model still wanted a tool. Answer safely
         # instead of looping back to the agent (an empty answer used to route there until the recursion limit).
@@ -1082,6 +1085,7 @@ def _checkpointer():
 
 @lru_cache(maxsize=1)
 def graph():
+    tracing.setup()  # before the first run, so every turn is traced when TRACING_ENDPOINT is set
     return build_graph(_checkpointer())
 
 

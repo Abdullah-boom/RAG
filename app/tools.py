@@ -158,7 +158,7 @@ def search_menu(ctx: RequestContext, a: SearchMenuArgs) -> dict:
     if len({_name_key(i["name"]) for i in said_fully}) == 1:  # "cheese lover": that one item, not "Chicken Lover" too
         return {"as_of": utc_now_iso(), "match": "exact", "items": said_fully[: a.limit]}
     # Only when the customer seems to NAME an item: budget / deal / description searches aren't names.
-    words_note = {} if (a.max_price is not None or a.deals_only) else _customer_words_note(ctx, idx, items)
+    words_note = {} if (a.max_price is not None or a.deals_only) else _customer_words_note(ctx, idx, items, a.query)
 
     if ctx.user_message and DESCRIPTION.search(ctx.user_message):  # suggestions for a wish, best matches first
         from app.agent.understand import grounded  # the same check as the planner's path: only items that fit
@@ -192,7 +192,7 @@ DESCRIPTION = re.compile(
     r"|veggie|sabzi|no\s+meat)\b", re.I)
 
 
-def _customer_words_note(ctx: RequestContext, idx, items: List[dict]) -> dict:
+def _customer_words_note(ctx: RequestContext, idx, items: List[dict], query: str) -> dict:
     """Compare the items with what the CUSTOMER typed (the model may have fixed spelling or added words).
     exact=false: no item's full name is in the customer's own words, so the bot must say it is not sure."""
     said = ctx.user_message
@@ -207,7 +207,13 @@ def _customer_words_note(ctx: RequestContext, idx, items: List[dict]) -> dict:
     name_words = {w for i in items for w in _name_key(i["name"]).split()}
     if not fixed and not distinctive & name_words:
         return {}  # a description ("something spicy"), not an attempt at an item's name
-    note = {"exact": False, "customer_wrote": said[:120]}
+    # Only the words that missed: "pizza, and bazoka" (one search or two) must not read as "couldn't find
+    # 'pizza, and bazoka'" when the pizzas were found and only "bazoka" needed a spelling fix.
+    asked = set(_name_key(query).split())
+    mine = [w for w in _name_key(said).split() if w in asked or fixed.get(w) in asked]
+    missed = [w for w in mine if w not in GENERIC_WORDS and w not in name_words]
+    note = {"exact": False, "customer_wrote": " ".join(missed or mine) or said[:120]}
+    fixed = {w: f for w, f in fixed.items() if w in mine} or fixed
     if fixed:
         note["spelling_assumed"] = fixed
     return note

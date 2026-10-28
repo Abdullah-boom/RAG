@@ -1,7 +1,7 @@
 PY := .venv/bin/python
 UV := $(HOME)/.local/bin/uv
 
-.PHONY: setup index chat test api widget widget-dev check-token eval-rag eval
+.PHONY: setup index chat test api widget widget-dev phoenix check-token eval-rag eval
 
 setup:            ## create .venv on Python 3.12 and install pinned deps
 	$(UV) venv --python 3.12 .venv
@@ -24,6 +24,10 @@ widget:           ## build the embeddable widget into widget/dist
 
 widget-dev:       ## widget dev server on http://localhost:5173 (run `make api` too)
 	cd widget && npm run dev
+
+phoenix:          ## trace viewer on http://localhost:6006 (set TRACING_ENDPOINT in .env); installs on first use
+	@command -v phoenix >/dev/null || $(UV) tool install --python 3.12 arize-phoenix --with cryptography==48.0.1
+	PHOENIX_HOST=127.0.0.1 phoenix serve
 
 check-token:      ## check a real app login token: make check-token TOKEN=eyJ...
 	$(PY) scripts/check_token.py "$(TOKEN)"

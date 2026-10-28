@@ -4,6 +4,11 @@ import pytest
 
 warnings.filterwarnings("ignore")
 
+# Scripted test turns aren't real chats: keep them out of Phoenix / Langfuse even when .env turns tracing on.
+from app import config  # noqa: E402
+
+config.TRACING_ENDPOINT = ""
+
 
 @pytest.fixture(autouse=True)
 def fresh_cart_store(monkeypatch):

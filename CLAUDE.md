@@ -24,6 +24,7 @@ open -a Ollama   # LLM_PROVIDER=ollama needs the Ollama server on :11434
 make index       # rebuild search index from MongoDB (after menu changes, or if index/ is missing)
 make api         # API + built widget: http://localhost:8000/widget/demo.html
 make widget      # rebuild widget/dist after editing widget/src
+make phoenix     # trace viewer on :6006; traces each turn when TRACING_ENDPOINT is set (app/tracing.py)
 make test        # 396 tests (~20 s); Mongo-backed ones fail without a reachable MONGO_URI
 ```
 

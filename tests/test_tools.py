@@ -125,6 +125,18 @@ def test_customer_typo_is_reported_not_hidden(menu, monkeypatch):
     assert "exact" not in t.search_menu(ctx, t.SearchMenuArgs(query="black pepper tikka"))
 
 
+def test_not_exact_quotes_only_this_searchs_words(menu, monkeypatch):
+    # "pizza, and tiqqa": the pizza search is fine, so the bot must not say it couldn't find "pizza" too
+    import app.tools as t
+    idx = _FakeIdx()
+    idx.corrections = lambda q: {"tiqqa": "tikka"} if "tiqqa" in q else {}
+    monkeypatch.setattr(t, "index", lambda: idx)
+    ctx = t.RequestContext(None, "b", user_message="i want to eat pizza, and chicken tiqqa")
+    for query in ("chicken tiqqa", "pizza chicken tiqqa"):  # two searches, or one for both
+        r = t.search_menu(ctx, t.SearchMenuArgs(query=query))
+        assert r["exact"] is False and r["customer_wrote"] == "tiqqa"
+
+
 def test_item_type_from_category():
     from app.data.repositories import item_type
     assert item_type(["Somewhat Local"], False) == "pizza"

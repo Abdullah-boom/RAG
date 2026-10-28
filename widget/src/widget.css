@@ -52,6 +52,19 @@
   transition: transform 0.15s ease;
 }
 .cz-launcher:hover { transform: scale(1.05); }
+/* Closed: the button is the pizza itself, no orange disc; it turns a little on hover. */
+.cz-launcher.is-pizza {
+  width: 64px;
+  height: 64px;
+  background: transparent;
+  box-shadow: none;
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.25));
+  transition: transform 0.3s ease;
+}
+.cz-launcher.is-pizza:hover { transform: scale(1.08) rotate(25deg); }
+@media (prefers-reduced-motion: reduce) {
+  .cz-launcher.is-pizza:hover { transform: none; }
+}
 .cz-badge {
   position: absolute;
   top: -2px;

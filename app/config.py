@@ -61,6 +61,12 @@ RATE_LIMIT_PER_MIN = int(os.getenv("RATE_LIMIT_PER_MIN", "20"))
 TRUST_PROXY = os.getenv("TRUST_PROXY", "false").lower() == "true"  # read client IP from X-Forwarded-For
 API_DEBUG = os.getenv("API_DEBUG", "false").lower() == "true"  # include tools/latency in API responses
 
+# Tracing (tracing.py): an OTLP/HTTP traces URL, e.g. Phoenix locally or Langfuse when deployed. Empty = off.
+TRACING_ENDPOINT = os.getenv("TRACING_ENDPOINT", "")
+TRACING_PROJECT = os.getenv("TRACING_PROJECT", "cheezious-assistant")
+# "Key=Value,Key2=Value2" headers for the collector (Langfuse: Authorization=Basic <base64 pk:sk>).
+TRACING_HEADERS = dict(h.split("=", 1) for h in os.getenv("TRACING_HEADERS", "").split(",") if "=" in h)
+
 # Login (auth.py): verify the main app's JWT. Configure one of secret / public key / JWKS URL.
 JWT_SECRET = os.getenv("JWT_SECRET", "")
 JWT_PUBLIC_KEY = os.getenv("JWT_PUBLIC_KEY", "").replace("\\n", "\n")  # PEM; \n escapes allowed in .env

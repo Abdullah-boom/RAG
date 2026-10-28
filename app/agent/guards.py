@@ -40,6 +40,13 @@ EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 
 
 DIGIT_GROUP_SPACE = re.compile(r"(?<=\d)[\s\u00a0\u202f\u2009](?=\d{3}\b)")
+# Indian rupees for Pakistani prices ("₹600", "INR 600"): the model's habit, not a currency the menu uses.
+FOREIGN_RUPEE = re.compile(r"(?:₹|\bINR\b\.?)\s*(?=\d)")
+
+
+def local_currency(text: str) -> str:
+    """₹600 -> Rs 600: the customer sees Pakistani rupees, and the price guard (which reads "Rs") sees the price."""
+    return FOREIGN_RUPEE.sub("Rs ", text or "")
 
 
 # "30-45 minute", "lagbhag 45 minute mein", "2 ghante": a time the model states. It invented delivery times twice.

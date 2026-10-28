@@ -14,6 +14,7 @@ import { load, save } from "./storage";
 import BranchPicker from "./BranchPicker";
 import CartBar from "./CartBar";
 import MessageView from "./MessageView";
+import PizzaIcon from "./PizzaIcon";
 
 export type WidgetConfig = {
   apiUrl: string;
@@ -634,7 +635,7 @@ export default function App({ config }: { config: WidgetConfig }) {
       )}
 
       <button
-        className="cz-launcher"
+        className={`cz-launcher ${open ? "" : "is-pizza"}`}
         onClick={() => setOpen((o) => !o)}
         aria-label={open ? "Close chat" : `Open ${config.title}`}
         aria-expanded={open}
@@ -644,12 +645,7 @@ export default function App({ config }: { config: WidgetConfig }) {
             <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
           </svg>
         ) : (
-          <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden>
-            <path
-              d="M4 5.5A2.5 2.5 0 016.5 3h11A2.5 2.5 0 0120 5.5v8a2.5 2.5 0 01-2.5 2.5H10l-4.2 3.6A.5.5 0 015 19.2V16h0a2.5 2.5 0 01-1-2V5.5z"
-              fill="currentColor"
-            />
-          </svg>
+          <PizzaIcon />
         )}
         {!open && cartCount > 0 && <span className="cz-badge">{cartCount}</span>}
       </button>

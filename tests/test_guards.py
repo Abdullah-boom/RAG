@@ -1,4 +1,4 @@
-from app.agent.guards import amounts_in, check_answer, detect_language, pre_check, redact
+from app.agent.guards import amounts_in, check_answer, detect_language, local_currency, pre_check, redact
 
 
 RESULTS = [{"items": [{"name": "Chicken Tikka", "sizes": [{"size": "Small", "price": 690}, {"size": "Large", "price": 1850}]}]}]
@@ -14,6 +14,13 @@ def test_grounded_price_passes():
 
 def test_invented_price_fails():
     assert check_answer("Large is Rs 1900.", RESULTS, ["search_menu"], "price?")
+
+
+def test_indian_rupee_sign_is_shown_and_checked_as_rs():
+    assert local_currency("Small ₹690, large ₹ 1,850 or INR 1850") == "Small Rs 690, large Rs 1,850 or Rs 1850"
+    assert local_currency("₹ symbol talk, no price") == "₹ symbol talk, no price"
+    # an invented ₹ price used to slip past the guard, which only read "Rs"
+    assert check_answer(local_currency("Large is ₹1900."), RESULTS, ["search_menu"], "price?")
 
 
 def test_price_without_tool_fails():
