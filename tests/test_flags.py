@@ -226,3 +226,15 @@ def test_a_question_about_the_shown_item_is_never_small_talk(said):
     p = understand.Plan(intent="item_info", items=[{"name": "chicken tikka pizza", "size": "Party"}],
                         language="english")
     assert understand.route(p, said, ({"item_id": "x", "name": "Chicken Tikka", "type": "pizza"},))[1] != ["chat"]
+
+
+def test_a_question_about_the_only_shown_item_looks_it_up():
+    """eval follow-002: with every tool the model called add_to_cart for "and party size?"."""
+    from app.agent import understand
+    p = understand.Plan(intent="item_info", items=[{"name": "chicken tikka pizza", "size": "Party"}],
+                        language="english")
+    shown = ({"item_id": "x", "name": "Chicken Tikka", "type": "pizza"},)
+    calls, _ = understand.route(p, "and party size?", shown)
+    assert calls == [("search_menu", {"query": "Chicken Tikka", "picked": True})]
+    two = shown + ({"item_id": "y", "name": "Hot n Spicy", "type": "pizza"},)
+    assert understand.route(p, "and party size?", two)[0] == []  # two shown: the model asks which one

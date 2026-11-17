@@ -141,12 +141,14 @@ def invented_items(answer: str, results: Iterable[dict], menu_names: Iterable[st
     if not known:
         return []
     ignore = _name_tokens(" ".join(NOT_NAME_WORDS))
+    # Words the data itself says are grounded, name or not: an FAQ answer's "Open the Notifications section".
+    said_by_data = _name_tokens(json.dumps(list(results), ensure_ascii=False))
     bad = []
     for cand in BOLD.findall(answer or "") + LIST_ITEM.findall(answer or ""):
         words = {w for w in _name_tokens(re.sub(r"\d+", " ", ROMAN_URDU.sub(" ", cand))) if len(w) > 2} - ignore
         if not words:
             continue
-        if not any(words <= k or (k and k <= words) for k in known):
+        if not any(words <= k or (k and k <= words) for k in known) and not words <= said_by_data:
             bad.append(cand.strip())
     return list(dict.fromkeys(bad))
 

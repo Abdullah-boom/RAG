@@ -27,7 +27,7 @@ make index       # rebuild search index from MongoDB (after menu changes, or if 
 make api         # API + built widget: http://localhost:8000/widget/demo.html
 make widget      # rebuild widget/dist after editing widget/src
 make phoenix     # trace viewer on :6006; traces each turn when TRACING_ENDPOINT is set (app/tracing.py)
-make test        # 478 tests (~15 s); Mongo-backed ones fail without a reachable MONGO_URI
+make test        # 480 tests (~15 s); Mongo-backed ones fail without a reachable MONGO_URI
 ```
 
 - The API mounts `widget/dist` only at startup: after the first `make widget`, restart `make api`

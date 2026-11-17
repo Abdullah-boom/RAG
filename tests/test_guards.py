@@ -187,3 +187,12 @@ def test_a_free_claim_the_data_makes_passes():
     results = [{"items": [{"name": "Diet Cola", "description": "sugar-free cola"}]}]
     assert not check_answer("Diet Cola is sugar-free.", results, ["search_menu"], "any sugar-free drink?")
     assert not check_answer("Delivery is free on this deal.", results, ["search_menu"], "delivery?")
+
+
+def test_a_bolded_word_from_the_data_is_not_an_invented_item():
+    """eval faq-001: "Open the **Notifications** section" quoted the FAQ answer and was thrown away twice."""
+    results = [{"faqs": [{"question": "How can I check notifications?",
+                          "answer": "Open the Notifications section for updates."}]}]
+    assert not check_answer("Open the **Notifications** section in the app.", results, ["search_faq"],
+                            "how can I check notifications?", ["chicken tikka"])
+    assert check_answer("Try our **Mango Supreme**.", results, ["search_faq"], "dessert?", ["chicken tikka"])

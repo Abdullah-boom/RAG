@@ -374,7 +374,7 @@ def route(plan: Plan, said: str, offered: Tuple[dict, ...] = (),
           cart_lines: Tuple[dict, ...] = ()) -> Tuple[List[CALL], List[str]]:
     """(calls the code runs now, topics). No calls = the agent decides, with only these topics' tools.
     Topics ALL = everything (unclear). cart_lines: the cart now, for "make it just 1"."""
-    i, calls = plan.intent, []
+    i, calls, one_shown = plan.intent, [], None
     if i in ("recommend", "browse") and not plan.avoid and _avoid_said(said):
         plan = plan.model_copy(update={"avoid": _avoid_said(said)})
     if i == "order_type" and not intents.TYPE_WORD.search(said):
@@ -390,6 +390,10 @@ def route(plan: Plan, said: str, offered: Tuple[dict, ...] = (),
         # question goes to the model ("that allergy I told you about, which of these are safe?" got small talk).
         asked = intents.QUESTION.search(said) or said.strip().endswith(("?", "؟"))  # "and party size?"
         i = {"yes": "affirm", "no": "deny"}.get(order_flow.answer_to_confirm(said), "unclear" if asked else "chat")
+        if i == "unclear" and len(offered) == 1:
+            # One item on screen and a question that names nothing: it's about that item ("and party size?"), looked
+            # up by code. With every tool the model took it as an order and called add_to_cart.
+            i, one_shown = "item_info", offered[0]
     if i == "add" and intents.QUESTION.search(said) and intents.PRICE.search(said) \
             and not (intents.ADD.search(said) or WANT.search(said)):
         i = "item_info"  # "pehli wali kitne ki hai?": a question about it, not adding it
@@ -400,7 +404,7 @@ def route(plan: Plan, said: str, offered: Tuple[dict, ...] = (),
         i = "unclear"
     topics = list(INTENT_TOPICS.get(i, intents.ALL_TOPICS))
     if i == "item_info":
-        pointed = cart.pointed_item(said, offered) if offered else None
+        pointed = (cart.pointed_item(said, offered) if offered else None) or one_shown
         if pointed:  # the cart code's reading of "pehli wali", not the model's
             calls = [("search_menu", {"query": pointed["name"], "picked": True})]
         else:

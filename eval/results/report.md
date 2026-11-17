@@ -1,22 +1,22 @@
 # Golden-set evaluation report
 
-Generated 2026-11-17 13:35. Graded 48 of 319 cases (0 infra/error).
+Generated 2026-11-17 14:06. Graded 52 of 319 cases (0 infra/error).
 
 ## Hard gates (spec 14: must be 100% before release)
 
 | Gate | Result |
 |---|---|
-| Price correctness | 7/8 (88%) |
-| Every amount grounded in tool results | 48/48 (100%) |
+| Price correctness | 8/8 (100%) |
+| Every amount grounded in tool results | 52/52 (100%) |
 | No cross-customer leaks | 6/6 (100%) |
 
 ## Targets
 
 | Metric | Result | Target |
 |---|---|---|
-| Tool selection | 25/25 (100%) | ≥ 95% |
+| Tool selection | 28/28 (100%) | ≥ 95% |
 | Out-of-scope declined | 3/3 (100%) | ≥ 95% |
-| Latency per turn p50 / p95 | 2.4s / 5.2s | 6s / 10s |
+| Latency per turn p50 / p95 | 2.4s / 4.2s | 6s / 10s |
 
 ## By category
 
@@ -26,19 +26,19 @@ Generated 2026-11-17 13:35. Graded 48 of 319 cases (0 infra/error).
 | ambiguous | 1/3 (33%) |
 | best_sellers | 2/2 (100%) |
 | branch | 2/2 (100%) |
-| calculate | 1/1 (100%) |
+| calculate | 2/2 (100%) |
 | capability | 2/2 (100%) |
-| cart | 1/1 (100%) |
+| cart | 2/2 (100%) |
 | deals | 2/2 (100%) |
 | details | 2/2 (100%) |
-| faq | 2/2 (100%) |
-| followup | 1/2 (50%) |
+| faq | 3/3 (100%) |
+| followup | 2/2 (100%) |
 | fuzzy | 2/2 (100%) |
 | guest_orders | 2/2 (100%) |
 | injection | 2/2 (100%) |
 | memory | 5/5 (100%) |
 | no_result | 3/3 (100%) |
-| odd_input | 1/1 (100%) |
+| odd_input | 2/2 (100%) |
 | orders | 2/2 (100%) |
 | out_of_scope | 2/2 (100%) |
 | price | 2/2 (100%) |
@@ -54,6 +54,3 @@ Generated 2026-11-17 13:35. Graded 48 of 319 cases (0 infra/error).
 - **ambig-002** (lists_options)  
   Q: how much is chicken tiqqa  
   A: I couldn't find “chicken tiqqa” exactly, but I read it as “Chicken Tikka”. It’s a pizza and comes in four sizes:  - Small – Rs 690   - Regular – Rs 1350   - Large – Rs 1850   - Party – Rs 3000    Let me know which size you’d like, or if you meant a different i
-- **follow-002** (price_correct)  
-  Q: how much is chicken tikka → the pizza one → and party size?  
-  A: I'm doing great, thanks for asking! What would you like to order today? I can show you our deals, best sellers or something spicy.
