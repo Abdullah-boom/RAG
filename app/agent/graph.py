@@ -12,7 +12,8 @@ prefetch = the Plan's workflow: code runs the certain tools, or the agent gets o
 
 Identity: user_id / branch_id are read from config["configurable"] (set by the server / UI), never from
 the model. Memory: RedisSaver (or InMemorySaver in dev) keyed by thread_id; each turn's tool traffic is removed at the end so
-only question + answer stay in history (spec: no sensitive tool output in long-term memory).
+only question + answer stay in history (spec: no sensitive tool output in long-term memory). The model sees the
+last HISTORY_TURNS exchanges, plus older ones that match the message and a tool to search the rest (app/agent/memory.py).
 DB failures: a Mongo read that fails twice (any node) ends the turn with one clear error; the turn is dropped
 from memory and its cart changes are undone, so the customer never gets an answer built on partial data.
 Cart: the caller passes the branch's cart in (app/cart_store.py owns it, not this thread) and saves
@@ -45,18 +46,18 @@ from pymongo.errors import PyMongoError
 
 from app import config as settings
 from app import order_flow, payments, tracing
-from app.agent import behaviour, intents, understand
+from app.agent import behaviour, flags, intents, memory, understand
 from app.agent.intents import ALL_TOPICS, QUESTION, add_call, prefetch_tools, tools_for, topics
 from app.cart import chosen_from_offered, pointed_item
 from app.agent.guards import (LANGUAGE_HINTS, MAX_MESSAGE_CHARS, NOT_ROMAN_URDU, REPLY_NOTES, URDU_CHAR, check_answer,
-                               detect_language, local_currency, pre_check, redact_obj)
+                               detect_language, local_currency, pre_check, redact, redact_obj)
 from app.data import repositories as repo
 from app.data.db import with_retry
-from app.retrieval import index
+from app.retrieval import expand_query, index
 from app.cart import price_cart
 from app.payments import find_card_number, redact_card_numbers
-from app.tools import (DB_UNAVAILABLE, RequestContext, SearchMenuArgs, _lenient, run_tool_with_cart, search_menu,
-                       tool_schemas, utc_now_iso)
+from app.tools import (DB_UNAVAILABLE, ChatHistoryArgs, RequestContext, SearchMenuArgs, _lenient, run_tool_with_cart,
+                       search_menu, tool_schemas, utc_now_iso)
 
 TIME_BUDGET_S = settings.LLM_TIME_BUDGET_S
 MAX_RATE_LIMIT_WAIT_S = 8
@@ -134,8 +135,13 @@ class State(TypedDict, total=False):
     cart: List[dict]  # this turn's working copy of the branch cart {item_id, name, size, qty}; never submitted
     offered: List[dict]  # items the last answer showed, in order: what "the first one" / "yeh wala" refers to
     pay_offered: List[str]  # payment methods the last answer listed, in order: what "1" / "pehla wala" picks
+    flag_counts: Dict[str, int]  # app/agent/flags.py: how often each flag came up in this chat
+    closed: bool  # the chat was closed (abuse): every message gets the closed reply
+    standing: Dict[str, Any]  # what the customer said still applies: {"avoid": ["onion"], "budget": 1000}
+    recall: Dict[str, dict]  # per customer message id: {"skip": never recall it, "vec": its embedding} (memory.py)
     # per-turn scratch (reset in pre_checks)
     turn_id: str
+    recalled: Optional[List[str]]  # older exchanges shown this turn (ids); None = not chosen yet
     language: str
     started_at: float
     tool_results: List[dict]
@@ -170,11 +176,15 @@ def _turn_messages(state: State) -> List[AnyMessage]:
     return msgs[-1:]
 
 
+def _past(state: State) -> List[AnyMessage]:
+    """Messages before this turn's."""
+    msgs = state["messages"]
+    return next((msgs[:i] for i, m in enumerate(msgs) if m.id == state["turn_id"]), [])
+
+
 def _history(state: State) -> List[AnyMessage]:
     """The last HISTORY_TURNS exchanges, newest first kept, within HISTORY_MAX_CHARS."""
-    msgs = state["messages"]
-    past = next((msgs[:i] for i, m in enumerate(msgs) if m.id == state["turn_id"]), [])
-    past = past[-2 * settings.HISTORY_TURNS:]
+    past = _past(state)[-2 * settings.HISTORY_TURNS:]
     kept, size = [], 0
     for m in reversed(past):
         size += len(m.content if isinstance(m.content, str) else str(m.content))
@@ -190,6 +200,29 @@ def _history(state: State) -> List[AnyMessage]:
 # ---------- LLM ----------
 
 OLLAMA_NUM_CTX = settings.OLLAMA_NUM_CTX  # the planner must use the same value, or Ollama reloads the model
+
+
+def _older(state: State, shown: List[AnyMessage]) -> List[memory.Exchange]:
+    """Exchanges outside the window that may be recalled; none in window mode."""
+    if settings.HISTORY_MODE != "dynamic":
+        return []
+    return memory.older(_past(state), shown, state.get("recall") or {})
+
+
+def _recall(state: State, shown: List[AnyMessage]) -> tuple:
+    """(older exchanges shown this turn, older ones still hidden, state updates). Chosen on the turn's first
+    model call and reused by the later ones (tool loop, guard retry): one embedding per turn."""
+    exs = _older(state, shown)
+    if not exs:
+        return [], [], {}
+    updates = {}
+    ids = state.get("recalled")
+    if ids is None:
+        records = memory.with_vectors(state.get("recall") or {}, exs)
+        query = memory.query_text(_turn_messages(state)[0].content, state.get("plan"))
+        ids = [e.id for e in memory.recall(query, exs, records, settings.HISTORY_RECALL)]
+        updates = {"recall": records, "recalled": ids}
+    return [e for e in exs if e.id in ids], [e for e in exs if e.id not in ids], updates
 
 
 @lru_cache(maxsize=1)
@@ -329,7 +362,20 @@ FIXED_KINDS = {"chat": behaviour.SMALL_TALK, "complain": behaviour.COMPLAIN, "af
                "deny": behaviour.DENY}
 
 
-def build_system_prompt(ctx: RequestContext, topic_list: List[str], language: str, offered: List[dict]) -> str:
+def _standing_line(standing: Optional[dict]) -> str:
+    parts = []
+    if (standing or {}).get("avoid"):
+        parts.append("doesn't want " + ", ".join(standing["avoid"]))
+    if (standing or {}).get("budget"):
+        parts.append(f"budget Rs {standing['budget']}")
+    if not parts:
+        return ""
+    return ("The customer told you earlier, and it still applies: " + "; ".join(parts) + ". Suggestions already "
+            "leave out items whose data mentions what they don't want; you still can't confirm an item is free of it.\n")
+
+
+def build_system_prompt(ctx: RequestContext, topic_list: List[str], language: str, offered: List[dict],
+                        standing: Optional[dict] = None) -> str:
     """core (never changes) + this message's rule packs (fixed order) + the context block last. Stable text first,
     so a provider or Ollama can reuse the start of the prompt across calls."""
     branch = with_retry(_branch_brief, ctx.branch_id)
@@ -347,7 +393,7 @@ def build_system_prompt(ctx: RequestContext, topic_list: List[str], language: st
         payment=payment or "not chosen yet",
         logged_in="yes" if ctx.user_id else "no (guest; order lookups unavailable)",
         now=datetime.now(repo.PK_TZ).strftime("%A %d %B %Y, %I:%M %p"),
-        language=LANGUAGE_HINTS[language], offered=shown)
+        language=LANGUAGE_HINTS[language], offered=shown, standing=_standing_line(standing))
     return "\n\n".join([_prompt_file("core.md")] + [_prompt_file(f"packs/{t}.md") for t in topic_list] + [context])
 
 
@@ -378,17 +424,26 @@ def pre_checks(state: State) -> dict:
     base = {"turn_id": human.id, "started_at": time.time(), "tool_results": [], "tools_called": [],
             "steps": [], "retried": False, "answer": None, "fallback": False, "prefetched": False, "topics": [],
             "offline": False, "db_error": False, "plan": None, "nothing_fits": None,
-            "cart_before": list(state.get("cart") or []), "forced": None}
+            "cart_before": list(state.get("cart") or []), "forced": None, "recalled": None}
     if cleaned is None:
         return {**base, "answer": f"Please send a message under {MAX_MESSAGE_CHARS} characters."}
+    if state.get("closed"):
+        language = detect_language(cleaned)
+        return {**base, "language": language, "answer": flags.CLOSED_SAY[_lang_key(language)],
+                "steps": [{"behaviour": flags.CLOSED}],
+                "messages": [HumanMessage(content=redact_card_numbers(cleaned), id=human.id)]}
     if find_card_number(cleaned):
         # Never let a card number reach the model, memory or logs; online payment is the app's checkout.
         language = detect_language(cleaned)
         return {**base, "language": language, "answer": CARD_WARNINGS.get(language, CARD_WARNINGS["latin"]),
+                "steps": [{"redacted": "card_number"}],
                 "messages": [HumanMessage(content=redact_card_numbers(cleaned), id=human.id)]}
     language = detect_language(cleaned)
     if not re.search(r"[^\W\d_]", cleaned) and state.get("language"):
         language = state["language"]  # "1", "2" after a list: no words to read, keep the conversation's language
+    if flags.HUMAN.search(cleaned):  # "insaan se baat karao": who can help, no model call
+        return {**base, "language": language, "answer": flags.HANDOFF_SAY[_lang_key(language)],
+                "steps": [{"behaviour": flags.WANTS_HUMAN}], "messages": [HumanMessage(content=cleaned, id=human.id)]}
     kind = behaviour.fast_kind(cleaned)
     if kind:  # greeting / thanks / insult / who-are-you: a fixed reply, no tools, nothing for the model to invent
         return {**base, "language": language, "answer": behaviour.reply(kind, language, cleaned),
@@ -476,33 +531,92 @@ def understand_node(state: State) -> dict:
     if off_topic:
         return {"language": language, "answer": behaviour.reply(behaviour.OFF_TOPIC, language, said),
                 "steps": state["steps"] + [step, {"behaviour": behaviour.OFF_TOPIC}]}
-    return {"language": language, "plan": plan.model_dump() if plan else None, "steps": state["steps"] + [step]}
+    standing = _standing(state.get("standing"), said, plan)
+    if plan and plan.intent == "recommend" and not plan.avoid and standing.get("avoid"):
+        plan = plan.model_copy(update={"avoid": " ".join(standing["avoid"])})  # "suggest a pizza" after "no onions"
+    return {"language": language, "plan": plan.model_dump() if plan else None, "steps": state["steps"] + [step],
+            "standing": standing}
+
+
+MAX_AVOID = 10
+
+
+def _standing(old: Optional[dict], said: str, plan: Optional[understand.Plan]) -> dict:
+    """What the customer says they don't want or can spend carries over to later turns: kept by code, not left to
+    the model noticing an old message. Avoid words add up; a new budget replaces the old one."""
+    out = dict(old or {})
+    # The word list only where it always ran (suggestions): elsewhere "not sure" would read as avoiding "sure".
+    listed = understand._avoid_said(said) if plan and plan.intent in ("recommend", "browse") else None
+    words = re.findall(r"[a-z]+", " ".join(filter(None, [plan.avoid if plan else None, listed])).lower())
+    if words:
+        out["avoid"] = list(dict.fromkeys((out.get("avoid") or []) + [w for w in words if len(w) > 2]))[-MAX_AVOID:]
+    if plan and plan.budget and intents.BUDGET.search(said):
+        out["budget"] = plan.budget
+    # Taking one back ("onions are fine now"): only a word the customer really wrote (or its menu synonym: "pyaz"
+    # is onion), so a planner slip can never drop an allergy they never mentioned again.
+    said_words = expand_query(said)
+    back = [w for w in re.findall(r"[a-z]+", ((plan.takes_back if plan else None) or "").lower())
+            if len(w) > 2 and understand._in_words(w, said_words)]
+    if back and out.get("avoid"):
+        stem = lambda w: w[:5]
+        out["avoid"] = [a for a in out["avoid"] if stem(a) not in {stem(b) for b in back}]
+    if "budget" in back:
+        out.pop("budget", None)
+    return {k: v for k, v in out.items() if v}
 
 
 def agent(state: State, config: RunnableConfig) -> dict:
     ctx = _ctx(config)  # "Thinking…" was already shown by understand_node, which runs before every agent turn
     topic_list = state.get("topics") or list(ALL_TOPICS)
     try:
-        system = build_system_prompt(ctx, topic_list, state["language"], state.get("offered") or [])
+        system = build_system_prompt(ctx, topic_list, state["language"], state.get("offered") or [],
+                                     state.get("standing"))
     except PyMongoError:
         return {"db_error": True, "steps": state["steps"] + [{"error": DB_UNAVAILABLE}]}
     turn = _turn_messages(state)
     note = REPLY_NOTES.get(state["language"])
+    if _frustrated(state):
+        note = f"{note}\n\n{UPSET_NOTE}" if note else UPSET_NOTE
     if note:  # prompt copy only: memory and the guards keep the customer's own words
         turn = [HumanMessage(content=f"{turn[0].content}\n\n{note}")] + turn[1:]
-    prompt = [SystemMessage(system)] + _history(state) + turn  # one system message, then the conversation
+    history = _history(state)
+    # When code already ran the lookup, the model only words the reply: no second add, and no tool schemas
+    # (~2k tokens per call; Groq's free tier allows ~8k tokens a minute).
+    allow = (tools_for(topic_list) if len(state["tools_called"]) < settings.MAX_TOOL_CALLS
+             and not state.get("prefetched") else False)
     try:
-        # When code already ran the lookup, the model only words the reply: no second add, and no tool schemas
-        # (~2k tokens per call; Groq's free tier allows ~8k tokens a minute).
-        allow = (tools_for(topic_list) if len(state["tools_called"]) < settings.MAX_TOOL_CALLS
-                 and not state.get("prefetched") else False)
+        shown, hidden, recalled = _recall(state, history)
+    except Exception:  # noqa: BLE001 - embedding failed: answer with the plain window
+        shown, hidden, recalled = [], [], {"recalled": []}
+    if allow and hidden:
+        allow = allow + [memory.TOOL]
+    earlier = memory.render(shown, can_search=bool(allow and hidden))
+    if earlier:
+        system += "\n\n" + earlier
+    if recalled.get("recalled"):
+        recalled["steps"] = state["steps"] + [{"recalled": len(recalled["recalled"])}]
+    prompt = [SystemMessage(system)] + history + turn  # one system message, then the conversation
+    try:
         msg = _invoke_llm(prompt, allow_tools=allow)
     except Exception as e:  # noqa: BLE001 - LLM down / timeout / quota: fall back, never crash
-        return {"offline": True, "steps": state["steps"] + [{"error": type(e).__name__}]}
+        return {**recalled, "offline": True,
+                "steps": recalled.get("steps", state["steps"]) + [{"error": type(e).__name__}]}
     # The real prompt size, to check it fits OLLAMA_NUM_CTX (Ollama reports it; Groq reports usage instead).
     meta = msg.response_metadata or {}
     used = meta.get("prompt_eval_count") or (meta.get("token_usage") or {}).get("prompt_tokens")
-    return {"messages": [msg], "steps": state["steps"] + [{"prompt_tokens": used}]} if used else {"messages": [msg]}
+    out = {**recalled, "messages": [msg]}
+    if used:
+        out["steps"] = recalled.get("steps", state["steps"]) + [{"prompt_tokens": used}]
+    return out
+
+
+UPSET_NOTE = ("(The customer sounds frustrated with this chat: start with one short apology, then answer as simply "
+              "as you can, or ask one clear question if you still don't know what they need.)")
+
+
+def _frustrated(state: State) -> bool:
+    said = _turn_messages(state)[0].content
+    return bool(flags.FRUSTRATION.search(said or "") or (state.get("plan") or {}).get("frustrated"))
 
 
 def _customer_words(state: State) -> str:
@@ -524,6 +638,12 @@ def tools(state: State, config: RunnableConfig) -> dict:
     for call in state["messages"][-1].tool_calls:
         if len(called) >= settings.MAX_TOOL_CALLS:
             result = {"error": "tool_call_limit_reached"}
+        elif call["name"] == memory.TOOL:
+            # The conversation itself, not the database. Kept out of tool_results: the guards must not accept an
+            # old price from it ("never reuse a price from an earlier message without looking it up again").
+            _status("Checking our chat…")
+            result = _search_history(state, call["args"])
+            called.append(call["name"])
         else:
             _status(TOOL_STATUS.get(call["name"], "Checking…"))
             result, cart_lines = run_tool_with_cart(ctx, call["name"], json.dumps(call["args"]), cart_lines)
@@ -534,6 +654,19 @@ def tools(state: State, config: RunnableConfig) -> dict:
             return {"db_error": True, "tools_called": called, "steps": steps}
         out.append(ToolMessage(content=_for_llm(result), tool_call_id=call["id"], name=call["name"]))
     return {"messages": out, "tools_called": called, "tool_results": results, "steps": steps, "cart": cart_lines}
+
+
+def _search_history(state: State, args: dict) -> dict:
+    try:
+        query = ChatHistoryArgs.model_validate(_lenient(ChatHistoryArgs, args or {})).query
+    except ValidationError as e:
+        return {"error": "invalid_arguments", "details": e.errors(include_url=False, include_input=False)[:3]}
+    shown = set(state.get("recalled") or [])
+    exs = [e for e in _older(state, _history(state)) if e.id not in shown]
+    try:
+        return memory.search(query, exs, state.get("recall") or {})
+    except Exception:  # noqa: BLE001 - embedding failed: the model asks the customer instead
+        return {"matches": [], "note": "Chat search is unavailable right now. If you need it, ask the customer."}
 
 
 def prefetch(state: State, config: RunnableConfig) -> dict:
@@ -646,6 +779,8 @@ def _run_prefetch(state: State, config: RunnableConfig, calls, topic_list: List[
         extra = tools({**state, **out, "messages": state["messages"] + out["messages"] + [more]}, config)
         if extra.get("db_error"):
             return {**out, **extra, "messages": out["messages"]}
+        if plan.avoid:  # the best sellers offered instead must not bring back what they don't want
+            extra = _ground_wish(extra, None, plan.avoid)
         msgs = extra.get("messages") or []
         if msgs:
             result = json.loads(msgs[-1].content)
@@ -672,9 +807,10 @@ def _ground_wish(out: dict, wish: Optional[str], avoid: Optional[str] = None) ->
     results (guard, cards) and the trimmed messages the model reads. A whole kind of item ("burger") is already
     exact. No item left = the menu has nothing like it: the caller says so."""
     def ground(result: dict) -> dict:
-        if result.get("match") == "category" or not result.get("items"):
+        if not result.get("items") or (result.get("match") == "category" and not avoid):
             return result
-        kept = understand.grounded(wish, result["items"], avoid)
+        # A whole kind ("pizza") is exact already: only what they don't want is taken out of it.
+        kept = understand.grounded(None if result.get("match") == "category" else wish, result["items"], avoid)
         return {**result, "items": kept, **({} if kept else {"note": "no_match"})}
 
     results = [ground(r) for r in out.get("tool_results") or []]  # recommend prefetch ran only the search
@@ -722,8 +858,9 @@ def post_checks(state: State, config: RunnableConfig) -> dict:
     turn = _turn_messages(state)
     # The customer's branch (cached for the prompt already) may be named; no extra database call on this path.
     here = (_branch_info.get(_ctx(config).branch_id) or (0, {}))[1].get("branch")
+    budget = (state.get("standing") or {}).get("budget")
     problems = check_answer(draft, state["tool_results"], state["tools_called"], turn[0].content, _menu_names(),
-                            [here] if here else [])
+                            [here] if here else [], [budget] if budget else [])
     steps = state["steps"] + [{"draft": draft, "guard_problems": problems}]
     if not problems:
         return {"answer": draft, "steps": steps}
@@ -776,17 +913,19 @@ def format_response(state: State, config: RunnableConfig) -> dict:
     if failed:  # any Mongo failure this turn: one clear error, never a partial answer
         response = {"answer": DB_DOWN_ANSWER, "items": [], "suggestions": [], "handoff": False,
                     "as_of": utc_now_iso(), "cart": None, "error": DB_UNAVAILABLE}
+    flagged = _flag(state, config, question, response, failed)
     latency = round(time.time() - state["started_at"], 2)
     response["debug"] = {"tools": state["tools_called"], "latency_s": latency, "guard_retry": state["retried"],
-                         "offline": bool(state.get("offline"))}
+                         "offline": bool(state.get("offline")), "flags": flagged["found"]}
     _trace({"at": response["as_of"], "model": _model_name(), "user_id": ctx.user_id, "branch_id": ctx.branch_id,
-            "message": question,
+            "message": question, "flags": flagged["found"], "flag_action": flagged["action"],
             "steps": state["steps"], "answer": response["answer"], "latency_s": latency})
     if failed:
         # Forget the whole turn and undo its cart changes, so "Try again" starts clean.
         before = state.get("cart_before") or []
         response["cart_lines"] = before
-        return {"response": response, "messages": [RemoveMessage(id=m.id) for m in turn], "cart": before}
+        return {"response": response, "messages": [RemoveMessage(id=m.id) for m in turn], "cart": before,
+                **flagged["state"]}
     response["cart_lines"] = state.get("cart") or []  # for the caller to save; not part of the public reply
     chosen = [r["payment_method_selected"] for r in state.get("tool_results") or [] if r.get("payment_method_selected")]
     if chosen:
@@ -810,7 +949,64 @@ def format_response(state: State, config: RunnableConfig) -> dict:
         # stays, so "dusri wali" next still means the second item of that list.
         offered = before
     return {"response": response, "messages": removals + [AIMessage(content=response["answer"])], "offered": offered,
-            "pay_offered": _listed_payments(state.get("tool_results") or [])}
+            "pay_offered": _listed_payments(state.get("tool_results") or []), "recall": _remember(state),
+            **flagged["state"]}
+
+
+FLAGS_FILE = settings.ROOT / "logs" / "flags.jsonl"
+
+
+def _lang_key(language: str) -> str:
+    return language if language in flags.HANDOFF_SAY else "roman_urdu" if language == "mixed" else "latin"
+
+
+def _flag(state: State, config: RunnableConfig, said: str, response: dict, failed: bool) -> dict:
+    """Detect this turn's flags, count them over the chat, and act: close the chat after repeated abuse, or hand
+    off to people (response["handoff"]) when asked or after repeated frustration. Changes `response` in place."""
+    earlier = [m.content for m in _past(state) if isinstance(m, HumanMessage) and isinstance(m.content, str)]
+    found = flags.detect(said, earlier, state["steps"], state.get("plan"), fallback=bool(state.get("fallback")),
+                         offline=bool(state.get("offline")), db_error=failed, retried=bool(state.get("retried")))
+    counts = flags.count(state.get("flag_counts"), found)
+    act = flags.action(counts, found)
+    lang = _lang_key(state.get("language") or "latin")
+    closed = bool(state.get("closed"))
+    if act == flags.CLOSED:
+        response["answer"], closed = flags.CLOSED_SAY[lang], True
+    elif act == flags.HANDOFF:
+        response["handoff"] = True
+        say = flags.HANDOFF_SAY[lang]
+        if flags.WANTS_HUMAN in found:
+            response["answer"] = say  # they asked for a person: who can help is the whole answer
+        elif say not in response["answer"]:
+            response["answer"] = f"{response['answer']}\n\n{say}"
+    if act:
+        counts = flags.count(counts, [act])
+    if found:
+        c = config.get("configurable", {})
+        _log_flags(flags.log_line(response["as_of"], c.get("thread_id", ""), state.get("turn_id", ""), found, act,
+                                  said, redact, c.get("customer")))
+        tracing.annotate({"chat.flags": ",".join(found), "chat.flag_action": act or ""})
+    return {"found": found, "action": act, "state": {"flag_counts": counts, "closed": closed}}
+
+
+def _log_flags(line: str) -> None:
+    FLAGS_FILE.parent.mkdir(exist_ok=True)
+    with FLAGS_FILE.open("a") as f:
+        f.write(line + "\n")
+
+
+RECALL_SKIP = {"add_to_cart", "remove_from_cart", "clear_cart", "set_quantity", "review_order",
+               "set_payment_method", "set_order_type"}
+
+
+def _remember(state: State) -> Dict[str, dict]:
+    """Record this exchange for dynamic history. Never recalled later: fixed replies (small talk, yes / no; a
+    complaint is kept), fallbacks, and cart / checkout turns, whose old details the live cart would contradict."""
+    fixed = any(s.get("behaviour") not in (None, behaviour.COMPLAIN) for s in state["steps"])
+    keep = not (fixed or state.get("fallback") or state.get("offline") or RECALL_SKIP & set(state["tools_called"])
+                or (state.get("cart") or []) != (state.get("cart_before") or []))
+    live = {m.id for m in state["messages"] if isinstance(m, HumanMessage)}
+    return memory.remember(state.get("recall") or {}, state["turn_id"], keep, live)
 
 
 # ---------- routing ----------
@@ -1090,9 +1286,12 @@ def graph():
 
 
 def _run_config(thread_id: str, branch_id: str, user_id: Optional[str], payment_method: Optional[str] = None,
-                order: Optional[dict] = None, tracked: Optional[List[dict]] = None) -> dict:
+                order: Optional[dict] = None, tracked: Optional[List[dict]] = None,
+                customer: Optional[str] = None) -> dict:
+    # customer: who is chatting across chats, for the flags review ("user:<id>" / "guest:<id>", the cart owner key).
     return {"configurable": {"thread_id": thread_id, "user_id": user_id, "branch_id": branch_id,
-                             "payment_method": payment_method, "order": order, "tracked": tracked or []},
+                             "payment_method": payment_method, "order": order, "tracked": tracked or [],
+                             "customer": customer or (f"user:{user_id}" if user_id else None)},
             "recursion_limit": 25}
 
 
@@ -1105,25 +1304,27 @@ def _turn_input(message: str, cart: Optional[List[dict]]) -> dict:
 
 def chat(message: str, *, thread_id: str, branch_id: str, user_id: Optional[str] = None,
          cart: Optional[List[dict]] = None, payment_method: Optional[str] = None, order: Optional[dict] = None,
-         tracked: Optional[List[dict]] = None) -> dict:
+         tracked: Optional[List[dict]] = None, customer: Optional[str] = None) -> dict:
     """One customer turn. user_id must come from verified auth, never from the model or the message.
     cart: the branch's current cart lines; the turn's resulting lines come back in response["cart_lines"].
     payment_method: the cart's chosen method; a new choice comes back in response["payment_method_set"].
     order: the order type ({"type", "lat"?, "lng"?}); a switch comes back in response["order_type_set"].
-    tracked: orders placed from chat (newest first), so "where is my order?" finds the right one."""
+    tracked: orders placed from chat (newest first), so "where is my order?" finds the right one.
+    customer: the cart owner key ("user:<id>" / "guest:<id>"), so flags add up per customer across chats."""
     out = graph().invoke(_turn_input(message, cart),
-                         config=_run_config(thread_id, branch_id, user_id, payment_method, order, tracked))
+                         config=_run_config(thread_id, branch_id, user_id, payment_method, order, tracked, customer))
     return out["response"]
 
 
 def chat_stream(message: str, *, thread_id: str, branch_id: str, user_id: Optional[str] = None,
                 cart: Optional[List[dict]] = None, payment_method: Optional[str] = None,
-                order: Optional[dict] = None, tracked: Optional[List[dict]] = None) -> Iterator[dict]:
+                order: Optional[dict] = None, tracked: Optional[List[dict]] = None,
+                customer: Optional[str] = None) -> Iterator[dict]:
     """Like chat(), but yields {"status": "..."} progress events as the turn runs, then {"response": {...}}."""
     final = None
     for mode, chunk in graph().stream(_turn_input(message, cart),
                                       config=_run_config(thread_id, branch_id, user_id, payment_method, order,
-                                                         tracked),
+                                                         tracked, customer),
                                       stream_mode=["custom", "values"]):
         if mode == "custom":
             yield chunk

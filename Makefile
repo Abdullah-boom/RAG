@@ -1,7 +1,7 @@
 PY := .venv/bin/python
 UV := $(HOME)/.local/bin/uv
 
-.PHONY: setup index chat test api widget widget-dev phoenix check-token eval-rag eval
+.PHONY: setup index chat test api widget widget-dev phoenix check-token eval-rag eval flags
 
 setup:            ## create .venv on Python 3.12 and install pinned deps
 	$(UV) venv --python 3.12 .venv
@@ -34,6 +34,9 @@ check-token:      ## check a real app login token: make check-token TOKEN=eyJ...
 
 eval-rag:         ## RAG + tool evaluation, no LLM (seconds-minutes): run on every change
 	$(PY) -m eval.run_eval rag
+
+flags:            ## review flagged chats (logs/flags.jsonl): frustration, hand-offs, abuse, bot failures
+	$(PY) -m app.agent.flags $(ARGS)   # ARGS=--customers: per customer, with pattern tags
 
 eval:             ## end-to-end golden set through the agent; resumable, paced to Groq limits
 	$(PY) -m eval.run_eval e2e --resume $(ARGS)

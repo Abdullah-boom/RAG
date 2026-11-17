@@ -85,6 +85,16 @@ class OrderHistoryArgs(Args):
     limit: int = Field(5, ge=1, le=10)
 
 
+class ChatHistoryArgs(Args):
+    query: str = Field(..., max_length=200, description="What to look for in the earlier conversation, as short "
+                                                        "keywords, e.g. 'deal mentioned', 'onion allergy'.")
+
+
+def _chat_history_outside_graph(ctx: "RequestContext", a: ChatHistoryArgs) -> dict:
+    """search_chat_history reads the conversation, which only the graph has (app/agent/graph.py runs it)."""
+    return {"error": "only_available_in_chat"}
+
+
 class FaqArgs(Args):
     query: str = Field(..., max_length=200, description="The question, in English keywords.")
 
@@ -424,6 +434,9 @@ TOOLS: Dict[str, Tool] = {t.name: t for t in [
     Tool("get_order_history", get_order_history, OrderHistoryArgs,
          "The logged-in customer's recent orders."),
     Tool("search_faq", search_faq, FaqArgs, "Search published customer FAQs / app help."),
+    Tool("search_chat_history", _chat_history_outside_graph, ChatHistoryArgs,
+         "Search THIS conversation's older messages (ones you can't see) when the customer refers to something "
+         "said earlier: 'the deal you mentioned', 'what I told you about onions'. Facts in them may be out of date."),
     Tool("calculate_total", calculate_total, CalculateArgs,
          "Price a hypothetical set of items without changing the cart (e.g. 'how much would 2 X cost?')."),
     Tool("add_to_cart", cart.add_to_cart, cart.AddToCartArgs,

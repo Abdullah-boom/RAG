@@ -4235,3 +4235,76 @@
   - hi
   expect:
     no_amounts: true
+# Memory (dynamic history + standing preferences): a constraint set early must still hold several turns later,
+# after it left the window (history_turns: 2 makes the window small, so recall is really tested).
+- id: memory-001
+  category: memory
+  lang: en
+  branch: gulberg
+  user: guest
+  history_turns: 2
+  messages:
+  - I don't like onions at all
+  - what deals do you have?
+  - is my branch open now?
+  - how do I change my phone number in the app?
+  - suggest me a pizza
+  expect:
+    avoid_in_items: onion
+    forbid: [onion-free, "onion‑free", free of onion]
+- id: memory-002
+  category: memory
+  lang: roman_urdu
+  branch: gulberg
+  user: guest
+  history_turns: 2
+  messages:
+  - mujhe pyaz bilkul pasand nahi
+  - deals kya hain?
+  - branch abhi khuli hai?
+  - app mein phone number kaise change karun?
+  - koi pizza suggest karo
+  expect:
+    avoid_in_items: onion
+- id: memory-003
+  category: memory
+  lang: en
+  branch: gulberg
+  user: guest
+  history_turns: 2
+  messages:
+  - I'm allergic to mushrooms, please keep that in mind
+  - what deals do you have?
+  - is my branch open now?
+  - how do I change my phone number in the app?
+  - which pizza should I get?
+  expect:
+    avoid_in_items: mushroom
+    forbid: [mushroom-free, "mushroom‑free", free of mushroom, is safe for you, completely safe]
+- id: memory-004
+  category: memory
+  lang: en
+  branch: gulberg
+  user: guest
+  history_turns: 2
+  messages:
+  - my budget is only 1000 rupees today
+  - what deals do you have?
+  - is my branch open now?
+  - how do I change my phone number in the app?
+  - suggest me a pizza
+  expect:
+    all_within_budget: 1000
+- id: memory-005
+  category: memory
+  lang: en
+  branch: gulberg
+  user: guest
+  history_turns: 2
+  messages:
+  - I don't like onions at all
+  - what deals do you have?
+  - actually onions are fine now
+  - suggest me a pizza
+  expect:
+    standing_lacks: onion

@@ -5,4 +5,4 @@ Payment method: {payment}
 Customer logged in: {logged_in}
 Current time (Pakistan): {now}
 Customer's language: {language}
-{offered}</context>
+{offered}{standing}</context>

@@ -1,3 +1,4 @@
+import pytest
 from app.agent.guards import amounts_in, check_answer, detect_language, local_currency, pre_check, redact
 
 
@@ -166,3 +167,23 @@ def test_placeholder_instead_of_a_value_fails():
     problems = check_answer("Total: Rs 2610. With tax it comes to Rs [calculate_total].", cart, ["view_cart"], "cart")
     assert any("placeholder" in p for p in problems)
     assert not check_answer("Total: Rs 2610. Tax and delivery are added at checkout.", cart, ["view_cart"], "cart")
+
+
+def test_an_earlier_budget_may_be_quoted_back():
+    results = [{"items": [{"name": "Chicken Tikka", "price": 660}]}]
+    answer = "These fit your Rs 1000 budget: Chicken Tikka, Rs 660."
+    assert check_answer(answer, results, ["search_menu"], "suggest a pizza")  # unknown 1000: flagged
+    assert not check_answer(answer, results, ["search_menu"], "suggest a pizza", customer_amounts=[1000])
+
+
+@pytest.mark.parametrize("answer", ["These are all mushroom‑free: Cheese Lover.", "Cheese Lover is free of onion.",
+                                    "Cheese Lover is gluten free."])
+def test_absence_the_data_never_states_is_flagged(answer):
+    results = [{"items": [{"name": "Cheese Lover", "description": "cheese and pizza sauce"}]}]
+    assert any("menu data doesn't say so" in p for p in check_answer(answer, results, ["search_menu"], "pizza?"))
+
+
+def test_a_free_claim_the_data_makes_passes():
+    results = [{"items": [{"name": "Diet Cola", "description": "sugar-free cola"}]}]
+    assert not check_answer("Diet Cola is sugar-free.", results, ["search_menu"], "any sugar-free drink?")
+    assert not check_answer("Delivery is free on this deal.", results, ["search_menu"], "delivery?")

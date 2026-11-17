@@ -153,7 +153,7 @@ QUESTION_WORDS = re.compile(
 BUDGET = re.compile(
     r"(?P<a>\d{2,5})\s*(?:rs|rupay|rupees|rupe)?\s*(?:se|say|sy|sey)\s*(?:kam|kum|neeche|nichay|niche)"
     r"|(?P<b>\d{2,5})\s*(?:rs|rupay|rupees)?\s*(?:tak|takk|tk)\b"
-    r"|\b(?:under|below|less\s+than|within|max(?:imum)?|upto|up\s+to|budget(?:\s+(?:of|is))?)\s*(?:rs\.?|pkr)?\s*(?P<c>\d{2,5})"
+    r"|\b(?:under|below|less\s+than|within|max(?:imum)?|upto|up\s+to|budget(?:\s+[a-z]+){0,3})\s*(?:rs\.?|pkr)?\s*(?P<c>\d{2,5})"
     r"|(?P<d>\d{2,5})\s*(?:or\s+less|max)\b", re.I)
 BUDGET_FILLER = re.compile(
     _W + r"(kuch|kch|koi|se|say|sy|kam|kum|tak|under|below|less|than|within|max|maximum|upto|up|to|budget|of|is|rs|pkr"

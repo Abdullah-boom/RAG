@@ -545,7 +545,7 @@ def post_chat(body: ChatIn, request: Request):
     require_branch(body.branch_id)
     session_id = valid_session(body.session_id) or uuid.uuid4().hex
     args = dict(thread_id=thread_id(body.branch_id, user_id, session_id), branch_id=body.branch_id,
-                user_id=user_id)
+                user_id=user_id, customer=owner)
     message = body.message.strip()
     carts = cart_store()
     auth = request.headers.get("authorization")
@@ -850,6 +850,31 @@ def require_dev() -> None:
 
 class DevLoginIn(BaseModel):
     customer_id: str = Field(..., min_length=1, max_length=64)
+
+
+@app.get("/api/dev/flags")
+def dev_flags(recent: int = 20):
+    """Flagged chats for review, worst first (app/agent/flags.py). Messages are redacted; dev only."""
+    require_dev()
+    from app.agent import flags
+    from app.agent.graph import FLAGS_FILE
+    lines = FLAGS_FILE.read_text().splitlines() if FLAGS_FILE.exists() else []
+    return flags.summarize(lines, recent=max(1, min(recent, 200)))
+
+
+@app.get("/api/dev/flags/customers")
+def dev_flag_customers(customer: Optional[str] = None, top: int = 20):
+    """Flags per customer across their chats, with pattern tags (often frustrated, abusive, the bot fails them...),
+    worst first; `customer=user:<id>` for one customer's profile and chats. Dev only."""
+    require_dev()
+    from app.agent import flags
+    from app.agent.graph import FLAGS_FILE
+    lines = FLAGS_FILE.read_text().splitlines() if FLAGS_FILE.exists() else []
+    if customer:
+        profile = flags.customers(lines, only=customer)
+        return {"customer": profile[0] if profile else None,
+                "chats": flags.summarize(lines, recent=50, customer=customer)["chats"]}
+    return {"customers": flags.customers(lines)[:max(1, min(top, 200))]}
 
 
 @app.get("/api/dev/customers")

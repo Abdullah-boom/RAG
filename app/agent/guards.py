@@ -151,9 +151,15 @@ def invented_items(answer: str, results: Iterable[dict], menu_names: Iterable[st
     return list(dict.fromkeys(bad))
 
 
+# "mushroom-free", "free of onion", "gluten free": absence the data never states (it lists what it lists).
+FREE_CLAIM = re.compile(r"\b\w+[-\u2011 ]free\b(?<!\bfor free)(?<!\bis free)(?<!\bare free)|\bfree\s+(?:of|from)\s+\w+", re.I)
+
+
 def check_answer(answer: str, tool_results: Iterable[dict], tools_called: Iterable[str], user_message: str,
-                 menu_names: Iterable[str] = (), other_names: Iterable[str] = ()) -> List[str]:
-    """Return a list of problems; empty means the answer passes."""
+                 menu_names: Iterable[str] = (), other_names: Iterable[str] = (),
+                 customer_amounts: Iterable[float] = ()) -> List[str]:
+    """Return a list of problems; empty means the answer passes. customer_amounts: amounts the customer gave in
+    earlier messages that still apply (their budget): quoting them back is not an invented price."""
     results = list(tool_results)
     called = set(tools_called)
     problems = []
@@ -181,12 +187,18 @@ def check_answer(answer: str, tool_results: Iterable[dict], tools_called: Iterab
         named = [n for n in menu_names if len(n) > 3 and f" {n} " in low]
         if named:
             problems.append(f"describes menu item(s) {named[:3]} without looking them up this turn")
+    claims = [m.group(0).lower() for m in FREE_CLAIM.finditer(text)]
+    source = json.dumps(results, ensure_ascii=False).lower()
+    if any(c.replace("\u2011", "-") not in source for c in claims):
+        problems.append(f"says items are {claims[0]!r}: the menu data doesn't say so (a description lists some "
+                        "ingredients, not all); say what it mentions and that you can't confirm the rest")
     amounts = amounts_in(answer)
     if amounts:
         if not results:
             problems.append("states a price but no tool was called this turn")
         else:
-            allowed = numbers_in(results) | {float(n) for n in NUMBER.findall(user_message.replace(",", ""))}
+            allowed = numbers_in(results) | {float(n) for n in NUMBER.findall(user_message.replace(",", ""))} \
+                | {float(a) for a in customer_amounts}
             bad = [a for a in amounts if a not in allowed]
             if bad:
                 problems.append(f"amount(s) {sorted(set(bad))} not found in tool results")

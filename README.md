@@ -71,6 +71,8 @@ Until then every visitor is a guest. Expired or forged tokens get `401`; the bod
 | POST | `/api/checkout/review` | `{branch_id}` -> `{ready, problems[], summary, confirm_token}`: is the cart ready to order |
 | POST | `/api/checkout/confirm` | `{branch_id, confirm_token}` (the customer's tap) -> `{status, message, cart, order}` (the order id stays server side) |
 | POST | `/api/dev/order-backend` | `DEV_LOGIN=true` only: stand-in order backend (returns an `orderId`) to try the whole flow locally |
+| GET | `/api/dev/flags?recent=20` | `DEV_LOGIN=true` only: flagged chats for review, worst first (hand-offs, frustration, abuse, bot failures); messages redacted |
+| GET | `/api/dev/flags/customers?customer&top=20` | `DEV_LOGIN=true` only: flags per customer across chats, with pattern tags; `customer=user:<id>` for one profile and its chats |
 
 **Opening the chat (web and mobile): delivery or pickup first.** The chat opens by asking how the customer
 wants their order:
@@ -236,6 +238,25 @@ End-to-end runs cost ~4.5k Groq tokens per turn and are paced to the free tier's
 token cap allows roughly 40 turns per model, so a full pass takes several days on the free tier (`--max-tokens`
 caps each run). Hard gates before release: 100% price correctness, every amount grounded in tool results,
 zero cross-customer leaks.
+
+## Memory and flags
+
+- **Dynamic history** (`app/agent/memory.py`, `HISTORY_MODE=dynamic`): the last `HISTORY_TURNS` exchanges, up to
+  `HISTORY_RECALL` older ones that match the message, and a `search_chat_history` tool the model can call before it
+  answers. Each exchange is embedded once, when it leaves the window (~4 ms, local model).
+- **Standing preferences** (`graph._standing`): a dislike, allergy or budget the customer states is kept for the
+  whole chat by code, filters later suggestions, and is in every prompt. "Onions are fine now" takes it back, but
+  only for a word the customer actually wrote.
+- **Flags** (`app/agent/flags.py`): abuse, complaints, off-topic, haggling, prompt injection, card numbers, asking
+  for a person, frustration, repeating, and the bot's own failures. Detected by code and the planner's existing
+  call (no extra model call), counted per chat, logged redacted to `logs/flags.jsonl` and the trace (`chat.flags`).
+  Actions: a person asked for -> hand-off reply and `handoff: true`; frustrated twice -> hand-off offered once;
+  third insult -> the chat is closed. Review with `make flags` or `GET /api/dev/flags`.
+- **Per customer**: each flag line records the customer (`user:<id>` or `guest:<X-Guest-Id>`, the cart owner key),
+  so `make flags ARGS=--customers` / `GET /api/dev/flags/customers` show each customer's flags across chats with
+  pattern tags: `abusive`, `bot_fails_them`, `often_frustrated`, `asks_for_people`, `tests_the_bot`,
+  `frequent_complaints`, `haggles`, `shares_card_numbers`. A tag needs the same flag in 2+ separate chats (a closed
+  chat counts on its own). Tags are for understanding customers; nothing in the chat changes because of them.
 
 ## How it follows the spec
 
