@@ -1,11 +1,13 @@
 PY := .venv/bin/python
 UV := $(HOME)/.local/bin/uv
 
-.PHONY: setup index chat test api widget widget-dev phoenix check-token eval-rag eval flags review
+.PHONY: setup lock index chat test api widget widget-dev phoenix check-token eval-rag eval flags review
 
-setup:            ## create .venv on Python 3.12 and install pinned deps
-	$(UV) venv --python 3.12 .venv
-	$(UV) pip install --python $(PY) -r requirements.txt
+setup:            ## create/refresh .venv (Python 3.12) to match uv.lock exactly
+	$(UV) sync --frozen
+
+lock:             ## re-resolve uv.lock after editing pyproject.toml (ARGS="--upgrade-package X" to bump one)
+	$(UV) lock $(ARGS)
 
 index:            ## rebuild the menu/FAQ search index from MongoDB
 	$(PY) -m app.ingestion.sync

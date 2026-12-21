@@ -8,7 +8,7 @@ English, Roman Urdu and Urdu script. Free stack: local LLM via Ollama (`qwen2.5:
 Always use the project venv (Python 3.12). Plain `python3` on this Mac is the system 3.9 without these packages.
 
 ```bash
-make setup     # once: .venv on Python 3.12 (via uv) + pinned packages
+make setup     # .venv on Python 3.12 matching uv.lock (re-run after pulling dependency changes)
 make index     # build the search index from MongoDB (re-run after menu changes)
 make chat      # terminal chat
 make test      # unit/security tests
@@ -16,6 +16,10 @@ make api       # website API on http://localhost:8000 (serves the built widget a
 make widget    # build the React chat widget into widget/dist
 make widget-dev  # widget dev server on http://localhost:5173 (with `make api` running)
 ```
+
+Dependencies live in `pyproject.toml`; `uv.lock` pins every package, indirect ones included. To add or bump one:
+`~/.local/bin/uv add pkg==x.y` (or edit `pyproject.toml`, then `make lock`), then `make setup`, and commit both files.
+Upgrade one locked package: `make lock ARGS="--upgrade-package langgraph"`.
 
 Without make: `source .venv/bin/activate`, then e.g. `uvicorn app.api:app --port 8000`. VS Code picks `.venv` automatically (`.vscode/settings.json`).
 `.env` needs `MONGO_URI` (see `.env.example`). The LLM is Ollama by default: install it and `ollama pull qwen2.5:1.5b`

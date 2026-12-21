@@ -45,7 +45,7 @@ def setup() -> None:
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import BatchSpanProcessor
     except ImportError as e:
-        log.warning("TRACING_ENDPOINT is set but tracing packages are missing (%s): pip install -r requirements.txt", e)
+        log.warning("TRACING_ENDPOINT is set but tracing packages are missing (%s): make setup", e)
         return
     # "openinference.project.name" groups the traces into a project in Phoenix; other collectors ignore it.
     provider = TracerProvider(resource=Resource.create({"service.name": config.TRACING_PROJECT,

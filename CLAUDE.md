@@ -25,6 +25,7 @@ Always use `.venv` (Python 3.12); the system `python3` lacks the packages. Setti
 
 ```bash
 open -a Ollama   # LLM_PROVIDER=ollama needs the Ollama server on :11434
+make setup       # sync .venv to uv.lock (deps in pyproject.toml; add one: ~/.local/bin/uv add pkg==x.y)
 make index       # rebuild search index from MongoDB (after menu changes, or if index/ is missing)
 make api         # API + built widget: http://localhost:8000/widget/demo.html
 make widget      # rebuild widget/dist after editing widget/src
