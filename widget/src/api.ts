@@ -130,6 +130,7 @@ export type ChatResponse = {
   order: OrderView | null;
   action: ChatAction | null;
   confirm: boolean; // an order summary: show Confirm / Cancel (the server holds the confirm token)
+  message_id?: string | null; // what a thumbs up / down on this answer refers to
 };
 
 export type CartActionResponse = {
@@ -306,6 +307,12 @@ export function createApi(baseUrl: string, getToken: TokenProvider = () => null,
     reviewOrder: (branchId: string) => post<OrderReview>("/api/checkout/review", { branch_id: branchId }),
     confirmOrder: (branchId: string, token: string) =>
       post<OrderResult>("/api/checkout/confirm", { branch_id: branchId, confirm_token: token }),
+    /** Thumbs up / down on one answer (message_id from the chat reply), with an optional comment after a down.
+     *  Rating the same answer again replaces the earlier rating. */
+    feedback: (branchId: string, sessionId: string, messageId: string, rating: "up" | "down", comment?: string) =>
+      post<{ ok: boolean }>("/api/feedback", {
+        branch_id: branchId, session_id: sessionId, message_id: messageId, rating, comment: comment || null,
+      }),
     setPayment: (branchId: string, method: string) =>
       post<{ payment_method: string; cart: Cart | null }>("/api/cart/payment", { branch_id: branchId, method }),
   };

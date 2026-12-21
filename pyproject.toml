@@ -1,0 +1,41 @@
+[project]
+name = "cheezious-assistant"
+version = "0.1.0"
+description = "Read-only RAG chatbot over the dev MongoDB (menu, FAQs, branches, orders)"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+# Direct dependencies, pinned. uv.lock pins everything they pull in as well.
+# Change one with `uv add pkg==x.y` (or edit here and run `uv lock`), then `make setup`.
+dependencies = [
+    "cryptography==48.0.1",  # last line with prebuilt Intel-macOS wheels
+    "fastapi==0.143.0",
+    "fastembed==0.9.0",
+    "groq==0.37.1",
+    "httpx==0.28.1",
+    "langchain-core==1.6.12",
+    "langchain-groq==1.1.3",
+    "langchain-ollama==1.1.0",
+    "langchain-openai==1.7.2",
+    "langgraph-checkpoint-redis==0.5.2",
+    "langgraph==1.2.14",
+    "numpy==2.5.4",
+    "openinference-instrumentation-langchain==0.1.80",
+    "opentelemetry-exporter-otlp-proto-http==1.45.1",
+    "opentelemetry-sdk==1.45.1",
+    "pydantic==2.14.1",
+    "pyjwt[crypto]==2.15.1",
+    "pymongo==4.18.3",
+    "python-dotenv==1.2.4",
+    "pyyaml==6.0.3",
+    "rank-bm25==0.2.2",
+    "uvicorn[standard]==0.54.0",
+]
+
+[dependency-groups]
+# Installed by `make setup` (uv sync), left out of the Docker image (--no-dev).
+dev = [
+    "pytest==9.1.1",
+]
+
+[tool.uv]
+package = false  # an app, not a library: uv installs the dependencies only

@@ -23,7 +23,7 @@ def client(monkeypatch):
     calls = []
 
     def fake_chat(message, *, thread_id, branch_id, user_id=None, cart=None, payment_method=None, order=None,
-                  tracked=None):
+                  tracked=None, customer=None):
         calls.append({"message": message, "branch_id": branch_id, "order": order, "payment": payment_method,
                       "tracked": tracked})
         return {"answer": "ok", "items": [], "suggestions": [], "cart": None, "handoff": False, "as_of": "t",

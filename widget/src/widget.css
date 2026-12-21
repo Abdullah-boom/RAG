@@ -510,3 +510,30 @@
 .cz-review-btn:disabled, .cz-confirm-btn:disabled { opacity: 0.6; cursor: wait; }
 .cz-confirm { margin-top: 8px; font-size: 13px; }
 .cz-problems { margin: 8px 0 0; padding-left: 18px; font-size: 13px; color: var(--cz-bad); }
+
+/* ---------- feedback: thumbs under an answer ---------- */
+.cz-feedback { display: flex; align-items: center; gap: 4px; padding: 0 0 6px 2px; font-size: 12px; }
+.cz-thumb {
+  border: 1px solid transparent;
+  background: none;
+  border-radius: 8px;
+  padding: 2px 6px;
+  font-size: 13px;
+  line-height: 1.2;
+  opacity: 0.55;
+  cursor: pointer;
+}
+.cz-thumb:hover, .cz-thumb:focus-visible { opacity: 1; border-color: var(--cz-line); }
+.cz-thumb.is-on { opacity: 1; border-color: var(--cz-line); background: var(--cz-bg); }
+.cz-feedback-comment { display: flex; align-items: center; gap: 8px; padding: 0 0 6px 2px; }
+.cz-feedback-comment input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--cz-line);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--cz-ink);
+  background: var(--cz-bg);
+}

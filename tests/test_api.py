@@ -12,8 +12,9 @@ api._real_branches = api.branches  # the client fixture stubs branches(); DB-fai
 def client(monkeypatch):
     calls = []
 
-    def fake_chat(message, *, thread_id, branch_id, user_id=None, cart=None, payment_method=None, **_):
-        calls.append({"message": message, "thread_id": thread_id, "branch_id": branch_id, "user_id": user_id})
+    def fake_chat(message, *, thread_id, branch_id, user_id=None, cart=None, payment_method=None, **kw):
+        calls.append({"message": message, "thread_id": thread_id, "branch_id": branch_id, "user_id": user_id,
+                      "customer": kw.get("customer")})
         return {"answer": "Hi", "items": [], "suggestions": ["Show deals"], "cart": None, "handoff": False,
                 "as_of": "2026-10-13T00:00:00Z", "debug": {"tools": ["search_menu"]}}
 
@@ -168,3 +169,10 @@ def cart_client(client, monkeypatch):
 def test_cart_add_without_size_adds_nothing(cart_client):
     r = cart_client.post("/api/cart/add", json={"branch_id": BRANCH["branch_id"], "item_id": "p1"}).json()
     assert not r["added"] and r["problems"][0]["error"] == "size_required" and r["cart"] is None
+
+
+def test_chat_tells_the_agent_who_the_customer_is(client):
+    """The same key the cart uses: flags add up per customer, across chats (app/agent/flags.py)."""
+    gid = "b" * 32
+    client.post("/api/chat", json={"message": "x", "branch_id": BRANCH["branch_id"]}, headers={"X-Guest-Id": gid})
+    assert client.calls[-1]["customer"] == f"guest:{gid}"

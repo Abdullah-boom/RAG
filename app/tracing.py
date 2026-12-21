@@ -13,6 +13,24 @@ log = logging.getLogger("chatbot.tracing")
 _started = False
 
 
+def annotate(attributes: dict) -> None:
+    """Attributes on the current span (the turn's format_response step), e.g. this turn's flags, so a collector
+    can filter on them. A no-op when tracing is off."""
+    if not _started:
+        return
+    try:
+        # The LangChain instrumentor doesn't make its spans the active context inside a node, so OpenTelemetry's
+        # own get_current_span() finds nothing there; OpenInference tracks the running node's span itself.
+        from openinference.instrumentation.langchain import get_current_span
+        span = get_current_span()
+        if span is None:
+            return
+        for k, v in attributes.items():
+            span.set_attribute(k, v)
+    except Exception:  # noqa: BLE001 - tracing must never break a chat
+        pass
+
+
 def setup() -> None:
     """Instrument LangChain/LangGraph once per process. Never breaks a chat: a missing package or a bad
     endpoint only logs a warning (the exporter retries in the background and drops what it can't send)."""
@@ -27,7 +45,7 @@ def setup() -> None:
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import BatchSpanProcessor
     except ImportError as e:
-        log.warning("TRACING_ENDPOINT is set but tracing packages are missing (%s): pip install -r requirements.txt", e)
+        log.warning("TRACING_ENDPOINT is set but tracing packages are missing (%s): make setup", e)
         return
     # "openinference.project.name" groups the traces into a project in Phoenix; other collectors ignore it.
     provider = TracerProvider(resource=Resource.create({"service.name": config.TRACING_PROJECT,

@@ -8,7 +8,7 @@ English, Roman Urdu and Urdu script. Free stack: local LLM via Ollama (`qwen2.5:
 Always use the project venv (Python 3.12). Plain `python3` on this Mac is the system 3.9 without these packages.
 
 ```bash
-make setup     # once: .venv on Python 3.12 (via uv) + pinned packages
+make setup     # .venv on Python 3.12 matching uv.lock (re-run after pulling dependency changes)
 make index     # build the search index from MongoDB (re-run after menu changes)
 make chat      # terminal chat
 make test      # unit/security tests
@@ -16,6 +16,10 @@ make api       # website API on http://localhost:8000 (serves the built widget a
 make widget    # build the React chat widget into widget/dist
 make widget-dev  # widget dev server on http://localhost:5173 (with `make api` running)
 ```
+
+Dependencies live in `pyproject.toml`; `uv.lock` pins every package, indirect ones included. To add or bump one:
+`~/.local/bin/uv add pkg==x.y` (or edit `pyproject.toml`, then `make lock`), then `make setup`, and commit both files.
+Upgrade one locked package: `make lock ARGS="--upgrade-package langgraph"`.
 
 Without make: `source .venv/bin/activate`, then e.g. `uvicorn app.api:app --port 8000`. VS Code picks `.venv` automatically (`.vscode/settings.json`).
 `.env` needs `MONGO_URI` (see `.env.example`). The LLM is Ollama by default: install it and `ollama pull qwen2.5:1.5b`
@@ -71,6 +75,10 @@ Until then every visitor is a guest. Expired or forged tokens get `401`; the bod
 | POST | `/api/checkout/review` | `{branch_id}` -> `{ready, problems[], summary, confirm_token}`: is the cart ready to order |
 | POST | `/api/checkout/confirm` | `{branch_id, confirm_token}` (the customer's tap) -> `{status, message, cart, order}` (the order id stays server side) |
 | POST | `/api/dev/order-backend` | `DEV_LOGIN=true` only: stand-in order backend (returns an `orderId`) to try the whole flow locally |
+| GET | `/api/dev/flags?recent=20` | `DEV_LOGIN=true` only: flagged chats for review, worst first (hand-offs, frustration, abuse, bot failures); messages redacted |
+| GET | `/api/dev/flags/customers?customer&top=20` | `DEV_LOGIN=true` only: flags per customer across chats, with pattern tags; `customer=user:<id>` for one profile and its chats |
+| POST | `/api/feedback` | `{branch_id, session_id, message_id, rating: "up" \| "down", comment?}`: rate one answer. `404 unknown_message` if it isn't in your chat |
+| GET | `/api/dev/review?status=open&limit=20` | `DEV_LOGIN=true` only: the mistakes queue and what repeats across it |
 
 **Opening the chat (web and mobile): delivery or pickup first.** The chat opens by asking how the customer
 wants their order:
@@ -236,6 +244,57 @@ End-to-end runs cost ~4.5k Groq tokens per turn and are paced to the free tier's
 token cap allows roughly 40 turns per model, so a full pass takes several days on the free tier (`--max-tokens`
 caps each run). Hard gates before release: 100% price correctness, every amount grounded in tool results,
 zero cross-customer leaks.
+
+## Memory and flags
+
+- **Dynamic history** (`app/agent/memory.py`, `HISTORY_MODE=dynamic`): the last `HISTORY_TURNS` exchanges, up to
+  `HISTORY_RECALL` older ones that match the message, and a `search_chat_history` tool the model can call before it
+  answers. Each exchange is embedded once, when it leaves the window (~4 ms, local model).
+- **Standing preferences** (`graph._standing`): a dislike, allergy or budget the customer states is kept for the
+  whole chat by code, filters later suggestions, and is in every prompt. "Onions are fine now" takes it back, but
+  only for a word the customer actually wrote.
+- **Flags** (`app/agent/flags.py`): abuse, complaints, off-topic, haggling, prompt injection, card numbers, asking
+  for a person, frustration, repeating, and the bot's own failures. Detected by code and the planner's existing
+  call (no extra model call), counted per chat, logged redacted to `logs/flags.jsonl` and the trace (`chat.flags`).
+  Actions: a person asked for -> hand-off reply and `handoff: true`; frustrated twice -> hand-off offered once;
+  third insult -> the chat is closed. Review with `make flags` or `GET /api/dev/flags`.
+- **Per customer**: each flag line records the customer (`user:<id>` or `guest:<X-Guest-Id>`, the cart owner key),
+  so `make flags ARGS=--customers` / `GET /api/dev/flags/customers` show each customer's flags across chats with
+  pattern tags: `abusive`, `bot_fails_them`, `often_frustrated`, `asks_for_people`, `tests_the_bot`,
+  `frequent_complaints`, `haggles`, `shares_card_numbers`. A tag needs the same flag in 2+ separate chats (a closed
+  chat counts on its own). Tags are for understanding customers; nothing in the chat changes because of them.
+
+## Learning from mistakes
+
+Follows Rasa's conversation-driven development (review real chats, tag how the bot failed, keep whole
+conversations as tests) and Langfuse's feedback model (feedback stored against the exact answer, explicit and
+implicit signals, a review queue). Nothing changes the bot by itself: a person approves every fix.
+
+1. **Capture.** Every `/api/chat` reply has a `message_id`; the widget shows thumbs up / down under each answer,
+   with an optional "what was wrong?" after a down (`POST /api/feedback`, only for answers in your own chat; a new
+   rating replaces the old one). Implicit signals come from the flags: the customer correcting the bot ("no, I
+   meant..."), repeating, frustration, bot failures, drafts the answer check rejected (with the reason), menu
+   searches that found nothing and FAQ questions with no answer. All in `logs/` (gitignored), redacted.
+2. **Review.** `make review` lists mistakes worst first, each with the chat leading to it, the bot's answer, the
+   comment, why drafts were rejected, and where the fix goes (synonyms, FAQ, prompt, understanding...).
+   `make review ARGS=insights`: what repeats (unknown menu words, FAQ gaps, rules broken); `ARGS=trend`: mistake
+   rates and thumbs per week. `python -m app.learning mark <turn_id> wont_fix "why"` takes one off the queue.
+   Also `GET /api/dev/review` (`DEV_LOGIN=true`).
+3. **Keep the fix.** `python -m eval.promote <turn_id> --mentions-any "..." --forbid "..."` adds the whole
+   conversation to `eval/golden_set.yaml` as a `learned-NNN` case with `source_turn_id`, and marks the item fixed.
+   At least one expectation is required. Read the messages before saving: redaction catches emails and phone
+   numbers, not names.
+
+4. **What the data lacks.** `make review ARGS=data` (add `--check`): computed from the menu itself, items whose
+   description only repeats the name (the bot can't say what they are or filter them by ingredient: fix the data),
+   categories with no kind, and synonyms that tie a word to ONE product whose data doesn't mention it. Rule for
+   `synonyms.yaml`: map words to what translates, respells or describes them (kind words); point at a product
+   only when its data backs it (`zinger -> crispy, burger`, not `-> bazinga`). Code can't tell a translation from
+   a false sameness claim, so `--check` asks the model to label each one from a closed set (spelling,
+   translation, kind, same_product_claim, unsure); it only labels, a person edits the file.
+
+Deliberately not done: serving stored "approved answers" to similar questions (Dify's annotation reply), since
+prices and availability are live and a stored answer goes stale. Eval runs never write to `logs/`.
 
 ## How it follows the spec
 

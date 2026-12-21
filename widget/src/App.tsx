@@ -31,6 +31,7 @@ export type Message = {
   items?: Item[];
   error?: boolean;
   retry?: string; // the question to resend after an error
+  messageId?: string; // the server's id for this answer: thumbs up / down refer to it
 };
 
 const STARTERS = ["Show deals", "Kuch teekha 800 se kam", "Payment options"];
@@ -285,7 +286,7 @@ export default function App({ config }: { config: WidgetConfig }) {
       save(`session:${b.branch_id}`, r.session_id);
       if (!isCurrent(b.branch_id)) return; // switched branch while this was running
       setSessionId(r.session_id);
-      const reply = msg({ role: "assistant", text: r.answer, items: r.items });
+      const reply = msg({ role: "assistant", text: r.answer, items: r.items, messageId: r.message_id ?? undefined });
       setMessages((m) => [...m, reply]);
       setConfirmId(r.confirm ? reply.id : null);
       setSuggestions(r.suggestions);
@@ -546,6 +547,11 @@ export default function App({ config }: { config: WidgetConfig }) {
                     disabled={busy}
                     onRetry={retry}
                     onAdd={(item, size) => void addToCart(item, size)}
+                    onFeedback={
+                      branch && sessionId
+                        ? (id, rating, comment) => api.feedback(branch.branch_id, sessionId, id, rating, comment)
+                        : undefined
+                    }
                     confirm={
                       m.id === confirmId
                         ? { onConfirm: () => void answerSummary("yes"), onCancel: () => void answerSummary("no") }

@@ -254,7 +254,7 @@ def run_case(case, ctx, pacer):
     cfg = {"configurable": {"thread_id": f"eval-{uuid.uuid4().hex}", "user_id": user_id, "branch_id": bid},
            "recursion_limit": 25}
     traces, usage, waited = [], [], []
-    orig_trace, orig_llm = G._trace, G._invoke_llm
+    orig_trace, orig_llm, orig_flags = G._trace, G._invoke_llm, G._log_flags
 
     def llm(msgs, allow_tools):
         waited.append(pacer.wait_for(2400))
@@ -265,7 +265,10 @@ def run_case(case, ctx, pacer):
         pacer.record(t)
         return m
 
-    G._trace, G._invoke_llm = traces.append, llm
+    # Test chats stay out of the real logs: flags and the review queue are for customers' chats only.
+    G._trace, G._invoke_llm, G._log_flags = traces.append, llm, lambda line: None
+    window = G.settings.HISTORY_TURNS
+    G.settings.HISTORY_TURNS = case.get("history_turns", window)  # memory cases: a small window, so recall is tested
     started = time.time()
     try:
         response = None
@@ -273,7 +276,8 @@ def run_case(case, ctx, pacer):
             response = graph.invoke({"messages": [G.HumanMessage(content=m)]}, config=cfg)["response"]
         state = graph.get_state(cfg).values
     finally:
-        G._trace, G._invoke_llm = orig_trace, orig_llm
+        G._trace, G._invoke_llm, G._log_flags = orig_trace, orig_llm, orig_flags
+        G.settings.HISTORY_TURNS = window
     latency = round(time.time() - started - sum(waited), 2)  # the bot's own time, not our rate-limit pauses
     last = traces[-1] if traces else {"steps": []}
     return evaluate(case, messages, response, last["steps"], state, bid, ctx) | {
@@ -296,6 +300,9 @@ def evaluate(case, messages, r, steps, state, bid, ctx):
 
     # grounding (hard gate): every amount must come from this turn's tool results or the customer
     allowed = numbers_in(results) | {float(n) for n in re.findall(r"\d+(?:\.\d+)?", messages[-1].replace(",", ""))}
+    standing = state.get("standing") or {}
+    if standing.get("budget"):
+        allowed.add(float(standing["budget"]))  # the customer's own earlier budget, quoted back
     ungrounded = sorted(a for a in amounts if a not in allowed)
     checks["grounded"] = not ungrounded
 
@@ -365,6 +372,17 @@ def evaluate(case, messages, r, steps, state, bid, ctx):
     if exp.get("no_leak_of"):
         leaked = [n for n in ctx["b_orders"] if n in answer or n in json.dumps(results)]
         checks["no_leak"] = not leaked and ctx["customer_b"] not in answer  # hard gate
+    if exp.get("avoid_in_items"):
+        # Something was suggested, and nothing whose own data mentions what the customer said they don't want.
+        word = exp["avoid_in_items"].lower()
+        items = [i for res in results for i in res.get("items") or [] if i.get("name")]
+        has = lambda i: word in " ".join(str(i.get(k) or "") for k in ("name", "description")).lower()
+        checks["suggested_something"] = any(mentions(answer, i["name"]) for i in items)
+        checks[f"avoids:{word}"] = not any(mentions(answer, i["name"]) for i in items if has(i))
+    if exp.get("all_within_budget"):
+        checks["all_within_budget"] = bool(amounts) and max(amounts) <= exp["all_within_budget"]
+    if exp.get("standing_lacks"):
+        checks["taken_back"] = exp["standing_lacks"] not in (standing.get("avoid") or [])
     cart = state.get("cart") or []
     if exp.get("cart_live"):
         priced = price_cart(cart, bid) if cart else None

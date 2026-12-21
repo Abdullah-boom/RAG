@@ -40,3 +40,12 @@ def no_plan(monkeypatch):
     script _invoke_llm only. tests/test_understand.py patches _plan_message to test the plan routes."""
     from app.agent import graph
     monkeypatch.setattr(graph, "_plan_message", lambda prompt: None)
+
+
+@pytest.fixture(autouse=True)
+def no_flag_log(monkeypatch):
+    """Flags from scripted turns stay out of logs/flags.jsonl; tests that check logging collect the lines."""
+    from app.agent import graph
+    lines = []
+    monkeypatch.setattr(graph, "_log_flags", lines.append)
+    return lines

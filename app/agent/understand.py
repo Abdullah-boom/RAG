@@ -21,7 +21,7 @@ from typing import List, Literal, Optional, Tuple
 from pydantic import BaseModel, Field, ValidationError
 
 from app import cart, order_flow, payments
-from app.agent import intents
+from app.agent import behaviour, intents
 from app import retrieval
 from app.retrieval import GENERIC_WORDS
 
@@ -42,6 +42,9 @@ class Plan(BaseModel):
     wish: Optional[str] = Field(None, max_length=60)
     wish_said: Optional[str] = Field(None, max_length=60)  # the customer's own describing words, as typed
     avoid: Optional[str] = Field(None, max_length=60)  # what they DON'T want, in English ("teekha na ho" -> "spicy")
+    takes_back: Optional[str] = Field(None, max_length=60)  # an earlier "don't want" / budget that's fine now ("onion")
+    wants_human: Optional[bool] = None  # asks for a person (app/agent/flags.py hands off)
+    frustrated: Optional[bool] = None  # annoyed with the bot or the service (a flag; twice = hand-off offered)
     wish_sure: Optional[bool] = None  # False: the model doesn't know what those words mean (ask, don't guess)
     budget: Optional[int] = Field(None, ge=1, le=100000)
     order_no: Optional[str] = Field(None, max_length=40)
@@ -98,7 +101,9 @@ intent, one of:
   companies)
 - chat: greeting-like small talk with the bot ("aur sunao", "kaise ho", "how's your day?", "kya haal hai").
   Small talk is chat, never off_topic
-- complain: a bad experience, a complaint or a refund ("pizza thanda tha", "I want a refund")
+- complain: a bad experience with the food, a delivery or an order, or a refund ("pizza thanda tha", "I want a
+  refund"). Annoyance with THIS chat ("you're not getting it") is not a complaint: use the intent of what they
+  want, or unclear, and set frustrated
 - affirm / deny: only says yes / no ("haan ji", "ok", "nahi") without naming anything
 - unclear: none of the above fits, or you are not sure
 
@@ -112,8 +117,14 @@ Fields (leave out or null what the message does not say; never guess):
   as short keywords ("spicy chicken", "burger", "change password"). Translate word for word; never swap in a
   taste, dish or category the customer did not say. For a group ("4 log hain") use "deal".
 - wish_said: those describing words exactly as the customer typed them ("teekha", "gol gol").
-- avoid: what the customer does NOT want, in English ("jo teekha na ho" -> "spicy"); then wish holds only what
-  they do want, or nothing.
+- avoid: what the customer does NOT want, dislikes, can't eat or is allergic to, as short English words, in ANY
+  message ("jo teekha na ho" -> "spicy", "pyaz pasand nahi" -> "onion", "allergic to mushrooms" -> "mushroom");
+  then wish holds only what they do want, or nothing. Telling you this is never chat.
+- takes_back: something they said earlier they didn't want, or their budget, that they now say is fine, as short
+  English words ("pyaz chal jayega" -> "onion", "budget ki fikar nahi" -> "budget"). Only what this message says.
+- wants_human: true only if they ask to talk to a person, staff or a manager.
+- frustrated: true only if they are annoyed with you or the service ("you're not getting it", "kitni baar
+  bataun"), not when they just dislike a taste.
 - wish_sure: false when you do not really know what the customer's describing words mean, or they could mean
   several different things. Then still fill wish_said; do not guess a wish.
 - budget: a number of rupees only if the customer wrote one ("800 se kam" -> 800).
@@ -131,6 +142,8 @@ Examples:
 "is your branch open?" -> {{"intent":"branch","language":"english"}}
 "aur sunao" -> {{"intent":"chat","language":"roman_urdu"}}
 "bachon ke liye kuch jo teekha na ho" -> {{"intent":"recommend","avoid":"spicy","wish_said":"teekha na ho","language":"roman_urdu"}}
+"I'm allergic to mushrooms" -> {{"intent":"unclear","avoid":"mushroom","language":"english"}}
+"actually onions are fine now" -> {{"intent":"unclear","takes_back":"onion","language":"english"}}
 "actually make it just 1" (CART: 2 x Crown Crust) -> {{"intent":"change_qty","items":[{{"name":"Crown Crust","qty":1}}],"language":"english"}}
 "delivery se pickup kar do" -> {{"intent":"order_type","order_type":"pickup","language":"roman_urdu"}}
 "2 لارج کراؤن کرسٹ ایڈ کر دو" -> {{"intent":"add","items":[{{"name":"crown crust","qty":2,"size":"Large"}}],"language":"urdu_script"}}
@@ -361,7 +374,7 @@ def route(plan: Plan, said: str, offered: Tuple[dict, ...] = (),
           cart_lines: Tuple[dict, ...] = ()) -> Tuple[List[CALL], List[str]]:
     """(calls the code runs now, topics). No calls = the agent decides, with only these topics' tools.
     Topics ALL = everything (unclear). cart_lines: the cart now, for "make it just 1"."""
-    i, calls = plan.intent, []
+    i, calls, one_shown = plan.intent, [], None
     if i in ("recommend", "browse") and not plan.avoid and _avoid_said(said):
         plan = plan.model_copy(update={"avoid": _avoid_said(said)})
     if i == "order_type" and not intents.TYPE_WORD.search(said):
@@ -373,14 +386,25 @@ def route(plan: Plan, said: str, offered: Tuple[dict, ...] = (),
                                    "budget": plan.budget if intents.BUDGET.search(said) else None})
     if i in ("add", "item_info", "remove") and not plan.items and not plan.wish and not _points(said, offered) \
             and not intents.price_query(said) and not (intents.ADD.search(said) or WANT.search(said)):
-        # nothing named or pointed at: a bare yes / no, or conversation; never an action on a guessed item
-        i = {"yes": "affirm", "no": "deny"}.get(order_flow.answer_to_confirm(said), "chat")
+        # nothing named or pointed at: a bare yes / no, or conversation; never an action on a guessed item. A real
+        # question goes to the model ("that allergy I told you about, which of these are safe?" got small talk).
+        asked = intents.QUESTION.search(said) or said.strip().endswith(("?", "؟"))  # "and party size?"
+        i = {"yes": "affirm", "no": "deny"}.get(order_flow.answer_to_confirm(said), "unclear" if asked else "chat")
+        if i == "unclear" and len(offered) == 1:
+            # One item on screen and a question that names nothing: it's about that item ("and party size?"), looked
+            # up by code. With every tool the model took it as an order and called add_to_cart.
+            i, one_shown = "item_info", offered[0]
     if i == "add" and intents.QUESTION.search(said) and intents.PRICE.search(said) \
             and not (intents.ADD.search(said) or WANT.search(said)):
         i = "item_info"  # "pehli wali kitne ki hai?": a question about it, not adding it
+    if i == "complain" and plan.frustrated and not behaviour.business(said):
+        i = "chat"  # "tum samajh hi nahi rahe": annoyed with the chat, no food or order to complain about (below)
+    if i == "chat" and (plan.avoid or plan.takes_back or plan.frustrated or plan.wants_human):
+        # "pyaz pasand nahi", "you're not getting it": something to answer, never small talk to greet back
+        i = "unclear"
     topics = list(INTENT_TOPICS.get(i, intents.ALL_TOPICS))
     if i == "item_info":
-        pointed = cart.pointed_item(said, offered) if offered else None
+        pointed = (cart.pointed_item(said, offered) if offered else None) or one_shown
         if pointed:  # the cart code's reading of "pehli wali", not the model's
             calls = [("search_menu", {"query": pointed["name"], "picked": True})]
         else:
