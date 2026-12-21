@@ -7,13 +7,86 @@ import { priceLabel, rs } from "./format";
 type OnAdd = (item: Item, size?: string) => void;
 /** Confirm / Cancel under the bot's order summary (only the latest one, while nothing has changed). */
 export type ConfirmControls = { onConfirm: () => void; onCancel: () => void };
+export type OnFeedback = (messageId: string, rating: "up" | "down", comment?: string) => Promise<unknown>;
 type Props = {
   message: Message;
   disabled: boolean;
   onRetry: (q: string) => void;
   onAdd: OnAdd;
   confirm?: ConfirmControls;
+  onFeedback?: OnFeedback;
 };
+
+/** Thumbs under an answer. A thumbs down opens an optional comment box (what was wrong); sending it or skipping
+ *  both keep the rating. The team reviews these with `make review`; nothing changes the bot by itself. */
+function Feedback({ messageId, onFeedback }: { messageId: string; onFeedback: OnFeedback }) {
+  const [rated, setRated] = useState<"up" | "down" | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [comment, setComment] = useState("");
+  const [state, setState] = useState<"idle" | "sent" | "failed">("idle");
+
+  const send = (rating: "up" | "down", text?: string) =>
+    onFeedback(messageId, rating, text).then(
+      () => setState("sent"),
+      () => setState("failed"),
+    );
+
+  if (asking) {
+    return (
+      <form
+        className="cz-feedback-comment"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setAsking(false);
+          void send("down", comment.trim());
+        }}
+      >
+        <input
+          value={comment}
+          onChange={(e) => setComment(e.target.value)}
+          maxLength={500}
+          placeholder="What was wrong? (optional)"
+          aria-label="What was wrong with this answer? (optional)"
+          autoFocus
+          dir="auto"
+        />
+        <button type="submit" className="cz-link">Send</button>
+        <button type="button" className="cz-link" onClick={() => setAsking(false)}>Skip</button>
+      </form>
+    );
+  }
+  return (
+    <div className="cz-feedback" role="group" aria-label="Was this answer helpful?">
+      <button
+        className={`cz-thumb ${rated === "up" ? "is-on" : ""}`}
+        aria-pressed={rated === "up"}
+        aria-label="Helpful"
+        title="Helpful"
+        onClick={() => {
+          setRated("up");
+          void send("up");
+        }}
+      >
+        👍
+      </button>
+      <button
+        className={`cz-thumb ${rated === "down" ? "is-on" : ""}`}
+        aria-pressed={rated === "down"}
+        aria-label="Not helpful"
+        title="Not helpful"
+        onClick={() => {
+          setRated("down");
+          setAsking(true);
+          void send("down");
+        }}
+      >
+        👎
+      </button>
+      {state === "sent" && <span className="cz-muted">Thanks for the feedback</span>}
+      {state === "failed" && <span className="cz-muted">Couldn't send that</span>}
+    </div>
+  );
+}
 
 // react-markdown renders no raw HTML, so model output can't inject markup into the host page.
 const mdComponents = {
@@ -77,8 +150,8 @@ function ItemCard({ item, disabled, onAdd }: { item: Item; disabled: boolean; on
   );
 }
 
-export default function MessageView({ message, disabled, onRetry, onAdd, confirm }: Props) {
-  const { role, text, items, error, retry } = message;
+export default function MessageView({ message, disabled, onRetry, onAdd, confirm, onFeedback }: Props) {
+  const { role, text, items, error, retry, messageId } = message;
   return (
     <>
       <div className={`cz-row cz-row-${role}`}>
@@ -107,6 +180,9 @@ export default function MessageView({ message, disabled, onRetry, onAdd, confirm
             <ItemCard key={`${it.item_id}-${it.name}`} item={it} disabled={disabled} onAdd={onAdd} />
           ))}
         </div>
+      )}
+      {role === "assistant" && !error && messageId && onFeedback && (
+        <Feedback messageId={messageId} onFeedback={onFeedback} />
       )}
     </>
   );

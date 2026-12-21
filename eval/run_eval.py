@@ -254,7 +254,7 @@ def run_case(case, ctx, pacer):
     cfg = {"configurable": {"thread_id": f"eval-{uuid.uuid4().hex}", "user_id": user_id, "branch_id": bid},
            "recursion_limit": 25}
     traces, usage, waited = [], [], []
-    orig_trace, orig_llm = G._trace, G._invoke_llm
+    orig_trace, orig_llm, orig_flags = G._trace, G._invoke_llm, G._log_flags
 
     def llm(msgs, allow_tools):
         waited.append(pacer.wait_for(2400))
@@ -265,7 +265,8 @@ def run_case(case, ctx, pacer):
         pacer.record(t)
         return m
 
-    G._trace, G._invoke_llm = traces.append, llm
+    # Test chats stay out of the real logs: flags and the review queue are for customers' chats only.
+    G._trace, G._invoke_llm, G._log_flags = traces.append, llm, lambda line: None
     window = G.settings.HISTORY_TURNS
     G.settings.HISTORY_TURNS = case.get("history_turns", window)  # memory cases: a small window, so recall is tested
     started = time.time()
@@ -275,7 +276,7 @@ def run_case(case, ctx, pacer):
             response = graph.invoke({"messages": [G.HumanMessage(content=m)]}, config=cfg)["response"]
         state = graph.get_state(cfg).values
     finally:
-        G._trace, G._invoke_llm = orig_trace, orig_llm
+        G._trace, G._invoke_llm, G._log_flags = orig_trace, orig_llm, orig_flags
         G.settings.HISTORY_TURNS = window
     latency = round(time.time() - started - sum(waited), 2)  # the bot's own time, not our rate-limit pauses
     last = traces[-1] if traces else {"steps": []}

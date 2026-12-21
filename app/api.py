@@ -69,7 +69,8 @@ from app.auth import user_from_request  # noqa: E402
 from app import cart as cart_mod  # noqa: E402
 from app import locator  # noqa: E402
 from app import checkout, order_flow, payments  # noqa: E402
-from app.agent.guards import detect_language  # noqa: E402
+from app.agent.guards import detect_language, redact  # noqa: E402
+from app import learning  # noqa: E402
 from app.cart import price_cart  # noqa: E402
 from app.cart_store import CartBusy, CartUnavailable, owner_key, store as cart_store  # noqa: E402
 from app.data import repositories as repo  # noqa: E402
@@ -271,6 +272,14 @@ class ChatIn(BaseModel):
     stream: bool = False
 
 
+class FeedbackIn(BaseModel):
+    branch_id: str = Field(..., max_length=40)
+    session_id: str = Field(..., max_length=64)
+    message_id: str = Field(..., min_length=1, max_length=64)  # the answer's message_id from /api/chat
+    rating: str = Field(..., pattern="^(up|down)$")
+    comment: Optional[str] = Field(None, max_length=500)  # optional, after a thumbs down
+
+
 class BranchIn(BaseModel):
     branch_id: str = Field(..., max_length=40)
 
@@ -399,7 +408,7 @@ def branch_status(branch_id: str):
 
 def public_response(response: dict, session_id: str, guest_id: Optional[str]) -> dict:
     out = {k: response.get(k) for k in ("answer", "items", "suggestions", "cart", "handoff", "as_of", "order",
-                                        "action")}
+                                        "action", "message_id")}
     out["confirm"] = bool(response.get("confirm"))  # this answer is an order summary: show Confirm / Cancel
     if config.API_DEBUG:
         out["debug"] = response.get("debug")
@@ -659,6 +668,39 @@ def get_session(request: Request, branch_id: str = Query(..., max_length=40),
     method, order = owner_payment(owner, branch_id), owner_order(owner, branch_id)
     return {"session_id": session_id, "messages": messages,
             "cart": priced(lines, branch_id, method, order_type_of(order)), "order": order_view(order, method)}
+
+
+@app.post("/api/feedback")
+def post_feedback(body: FeedbackIn, request: Request):
+    """Thumbs up / down (and an optional comment) on one answer, for the review queue (app/learning.py). Only the
+    customer who had the chat can rate it: the thread key includes their verified id, as for /api/session. Rating
+    the same answer again replaces the earlier rating."""
+    user_id, owner, _ = cart_owner(request, mint=False)
+    if not limiter.allow(f"ip:{client_ip(request)}"):
+        raise HTTPException(429, "too_many_requests")
+    require_branch(body.branch_id)
+    if not valid_session(body.session_id):
+        raise HTTPException(404, "unknown_message")
+    cfg = thread_config(body.branch_id, user_id, body.session_id)
+    msgs = (graph().get_state(cfg).values or {}).get("messages", [])
+    at = next((i for i, m in enumerate(msgs) if isinstance(m, HumanMessage) and m.id == body.message_id), None)
+    answer = next((m for m in msgs[at + 1:at + 2] if isinstance(m, AIMessage)), None) if at is not None else None
+    if answer is None:
+        raise HTTPException(404, "unknown_message")
+    earlier = [m.content for m in msgs[:at] if isinstance(m, HumanMessage) and isinstance(m.content, str)]
+    learning.record_feedback(learning.feedback_record(
+        at=datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"), customer=owner,
+        thread_id=cfg["configurable"]["thread_id"], turn_id=body.message_id, rating=body.rating,
+        comment=body.comment, question=msgs[at].content, answer=answer.content, earlier=earlier, redact=redact))
+    return {"ok": True}
+
+
+@app.get("/api/dev/review")
+def dev_review(status: str = "open", limit: int = 20):
+    """The mistakes review queue, worst first, and what repeats across them (app/learning.py). Dev only."""
+    require_dev()
+    found = learning.queue(None if status == "all" else status)
+    return {"items": found[:max(1, min(limit, 200))], "insights": learning.insights(learning.queue(None))}
 
 
 # ---------- cart: no LLM ----------

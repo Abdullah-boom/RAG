@@ -73,6 +73,8 @@ Until then every visitor is a guest. Expired or forged tokens get `401`; the bod
 | POST | `/api/dev/order-backend` | `DEV_LOGIN=true` only: stand-in order backend (returns an `orderId`) to try the whole flow locally |
 | GET | `/api/dev/flags?recent=20` | `DEV_LOGIN=true` only: flagged chats for review, worst first (hand-offs, frustration, abuse, bot failures); messages redacted |
 | GET | `/api/dev/flags/customers?customer&top=20` | `DEV_LOGIN=true` only: flags per customer across chats, with pattern tags; `customer=user:<id>` for one profile and its chats |
+| POST | `/api/feedback` | `{branch_id, session_id, message_id, rating: "up" \| "down", comment?}`: rate one answer. `404 unknown_message` if it isn't in your chat |
+| GET | `/api/dev/review?status=open&limit=20` | `DEV_LOGIN=true` only: the mistakes queue and what repeats across it |
 
 **Opening the chat (web and mobile): delivery or pickup first.** The chat opens by asking how the customer
 wants their order:
@@ -257,6 +259,38 @@ zero cross-customer leaks.
   pattern tags: `abusive`, `bot_fails_them`, `often_frustrated`, `asks_for_people`, `tests_the_bot`,
   `frequent_complaints`, `haggles`, `shares_card_numbers`. A tag needs the same flag in 2+ separate chats (a closed
   chat counts on its own). Tags are for understanding customers; nothing in the chat changes because of them.
+
+## Learning from mistakes
+
+Follows Rasa's conversation-driven development (review real chats, tag how the bot failed, keep whole
+conversations as tests) and Langfuse's feedback model (feedback stored against the exact answer, explicit and
+implicit signals, a review queue). Nothing changes the bot by itself: a person approves every fix.
+
+1. **Capture.** Every `/api/chat` reply has a `message_id`; the widget shows thumbs up / down under each answer,
+   with an optional "what was wrong?" after a down (`POST /api/feedback`, only for answers in your own chat; a new
+   rating replaces the old one). Implicit signals come from the flags: the customer correcting the bot ("no, I
+   meant..."), repeating, frustration, bot failures, drafts the answer check rejected (with the reason), menu
+   searches that found nothing and FAQ questions with no answer. All in `logs/` (gitignored), redacted.
+2. **Review.** `make review` lists mistakes worst first, each with the chat leading to it, the bot's answer, the
+   comment, why drafts were rejected, and where the fix goes (synonyms, FAQ, prompt, understanding...).
+   `make review ARGS=insights`: what repeats (unknown menu words, FAQ gaps, rules broken); `ARGS=trend`: mistake
+   rates and thumbs per week. `python -m app.learning mark <turn_id> wont_fix "why"` takes one off the queue.
+   Also `GET /api/dev/review` (`DEV_LOGIN=true`).
+3. **Keep the fix.** `python -m eval.promote <turn_id> --mentions-any "..." --forbid "..."` adds the whole
+   conversation to `eval/golden_set.yaml` as a `learned-NNN` case with `source_turn_id`, and marks the item fixed.
+   At least one expectation is required. Read the messages before saving: redaction catches emails and phone
+   numbers, not names.
+
+4. **What the data lacks.** `make review ARGS=data` (add `--check`): computed from the menu itself, items whose
+   description only repeats the name (the bot can't say what they are or filter them by ingredient: fix the data),
+   categories with no kind, and synonyms that tie a word to ONE product whose data doesn't mention it. Rule for
+   `synonyms.yaml`: map words to what translates, respells or describes them (kind words); point at a product
+   only when its data backs it (`zinger -> crispy, burger`, not `-> bazinga`). Code can't tell a translation from
+   a false sameness claim, so `--check` asks the model to label each one from a closed set (spelling,
+   translation, kind, same_product_claim, unsure); it only labels, a person edits the file.
+
+Deliberately not done: serving stored "approved answers" to similar questions (Dify's annotation reply), since
+prices and availability are live and a stored answer goes stale. Eval runs never write to `logs/`.
 
 ## How it follows the spec
 

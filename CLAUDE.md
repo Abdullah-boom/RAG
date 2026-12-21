@@ -10,6 +10,8 @@ English, Roman Urdu and Urdu script. README.md is the full reference (API table,
 - `app/agent/`: LangGraph agent (`graph.py`), guards, intents, modular prompts in `prompts/`; `memory.py` = dynamic
   history (last `HISTORY_TURNS` + matching older exchanges + the `search_chat_history` tool); `flags.py` =
   conversation flags and their actions (hand-off, closing the chat), reviewed with `make flags`.
+- `app/learning.py` + `eval/promote.py`: the mistakes loop (thumbs feedback, `make review`, reviewed chat ->
+  golden-set case). Eval runs must not write to `logs/` (run_eval patches `_log_flags`).
 - `app/retrieval.py`, `app/ingestion/`: hybrid search (local multilingual embeddings + BM25); index lives in `index/` (gitignored).
 - `app/data/`: MongoDB access (read-only).
 - `widget/`: React 18 + TypeScript + Vite chat widget, built to `widget/dist/cheezious-chat.js`.
@@ -27,7 +29,7 @@ make index       # rebuild search index from MongoDB (after menu changes, or if 
 make api         # API + built widget: http://localhost:8000/widget/demo.html
 make widget      # rebuild widget/dist after editing widget/src
 make phoenix     # trace viewer on :6006; traces each turn when TRACING_ENDPOINT is set (app/tracing.py)
-make test        # 480 tests (~15 s); Mongo-backed ones fail without a reachable MONGO_URI
+make test        # 503 tests (~15 s); Mongo-backed ones fail without a reachable MONGO_URI
 ```
 
 - The API mounts `widget/dist` only at startup: after the first `make widget`, restart `make api`

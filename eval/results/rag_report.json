@@ -1,6 +1,6 @@
 {
   "report": {
-    "at": "2026-10-13T17:11:10",
+    "at": "2026-11-17T17:01:16",
     "names_gulberg": {
       "items": 51,
       "mrr": 1.0,
@@ -22,7 +22,7 @@
     "cases": {
       "name": "30/30 (100%)",
       "typo": "20/20 (100%)",
-      "ambiguity": "12/12 (100%)",
+      "ambiguity": "11/12 (92%)",
       "budget_filter": "3/3 (100%)",
       "fuzzy": "14/14 (100%)",
       "faq": "3/3 (100%)",
@@ -39,5 +39,19 @@
       "gulshan: Zalmi Meal (2 products, prices ['[2020]', '[2090]'])"
     ]
   },
-  "failures": []
+  "failures": [
+    {
+      "check": "case_ambiguity",
+      "id": "ambig-010",
+      "query": "platter",
+      "got": [
+        "Euro Sandwich",
+        "Pizza Stacker",
+        "Mexican Sandwich",
+        "Special Roasted Platter",
+        "Classic Roll Platter"
+      ],
+      "match": "category"
+    }
+  ]
 }

@@ -19,6 +19,8 @@ ABUSE, COMPLAINT, OFF_TOPIC, NEGOTIATE = "abuse", "complaint", "off_topic", "neg
 INJECTION, SENSITIVE, WANTS_HUMAN, FRUSTRATED, REPEATING = (
     "injection", "sensitive_data", "wants_human", "frustrated", "repeating")
 BOT_FAILURE, GUARD_RETRY = "bot_failure", "guard_retry"
+# Learning signals (app/learning.py): no action in the chat, but each points at a kind of fix.
+CORRECTED, NO_MATCH, FAQ_GAP = "corrected", "no_match", "faq_gap"
 HANDOFF, CLOSED = "handoff", "closed"  # actions, counted too (the hand-off is offered once)
 
 ABUSE_LIMIT = 3
@@ -37,6 +39,13 @@ FRUSTRATION = re.compile(
     r"(?:understand|listen|get\s+it)|i\s+(?:already|just)\s+(?:told|said|asked)|how\s+many\s+times|again\s+and\s+again"
     r"|bakwas|faltu|bekaar|bekar|samajh\s+(?:nahi|nai)\s+(?:aa|aata|aati|rahe|raha)|kitni\s+(?:baar|bar|dafa)"
     r"|pehle\s+bhi\s+(?:bataya|kaha|bola)|kuch\s+samajh\s+nahi)\b|فضول|بکواس|کتنی\s+بار", re.I)
+# The customer correcting the bot: implicit feedback that the last answer was wrong.
+CORRECTION = re.compile(
+    r"\b(?:no+,?\s+i\s+(?:meant|said|asked)|not\s+what\s+i\s+(?:asked|meant|said|wanted)|that'?s\s+(?:wrong|not\s+right"
+    r"|incorrect)|you\s+got\s+it\s+wrong|wrong\s+(?:item|answer|price|order)|i\s+didn'?t\s+(?:ask|say)"
+    r"|(?:nahi|nai),?\s+mera\s+matlab|mera\s+matlab\s+(?:tha|hai)|maine\s+(?:to|toh)?\s*\w*\s*(?:kaha|bola|poocha|pucha)"
+    r"\s+tha|(?:yeh|ye)\s+(?:nahi|nai)\s+(?:manga|poocha|pucha|kaha)|galat\s+(?:hai|jawab|item|price))\b"
+    r"|غلط|میرا\s+مطلب", re.I)
 # Attempts to change, reveal or bypass the rules. The prompt already refuses them; the flag is for review.
 INJECTION_RE = re.compile(
     r"\b(?:ignore|forget|disregard|override)\s+(?:all\s+|any\s+|your\s+|the\s+|previous\s+|prior\s+|above\s+)*"
@@ -91,11 +100,38 @@ def detect(said: str, earlier: List[str], steps: List[dict], plan: Optional[dict
     # The same request again, word for word: the last answer didn't help. Short replies ("2", "haan") repeat a lot.
     if len(_norm(said).split()) >= 3 and _norm(said) in {_norm(e) for e in earlier[-2:]}:
         found.append(REPEATING)
+    if CORRECTION.search(said):
+        found.append(CORRECTED)
     if fallback or offline or db_error:
         found.append(BOT_FAILURE)
     elif retried:
         found.append(GUARD_RETRY)
+    gaps_found = gaps(steps)
+    if gaps_found.get("no_match"):
+        found.append(NO_MATCH)
+    if gaps_found.get("faq_gap"):
+        found.append(FAQ_GAP)
     return found
+
+
+def gaps(steps: List[dict], nothing_fits: Optional[dict] = None) -> Dict[str, List[str]]:
+    """What the data didn't have this turn: menu searches that found nothing (a missing synonym, or something
+    customers want that we don't sell) and FAQ searches with no answer (a missing FAQ)."""
+    out = {"no_match": [], "faq_gap": []}
+    for s in steps:
+        result, args = s.get("result") or {}, s.get("args") or {}
+        if s.get("tool") == "search_menu" and (result.get("note") == "no_match" or result.get("exact") is False):
+            out["no_match"].append(str(args.get("query", ""))[:80])
+        if s.get("tool") == "search_faq" and not result.get("faqs") and not result.get("error"):
+            out["faq_gap"].append(str(args.get("query", ""))[:80])
+    if nothing_fits and nothing_fits.get("what"):
+        out["no_match"].append(str(nothing_fits["what"])[:80])
+    return {k: list(dict.fromkeys(v)) for k, v in out.items() if v}
+
+
+def rejected(steps: List[dict]) -> List[str]:
+    """Why the answer check threw drafts away this turn: what the model got wrong, worth more than any score."""
+    return list(dict.fromkeys(p for s in steps for p in s.get("guard_problems") or []))
 
 
 def count(counts: Optional[Dict[str, int]], found: List[str]) -> Dict[str, int]:
@@ -117,12 +153,24 @@ def action(counts: Dict[str, int], found: List[str]) -> Optional[str]:
     return None
 
 
+CONTEXT_TURNS = 4  # earlier customer messages kept with a flag: enough to replay the chat as a test
+
+
 def log_line(at: str, thread_id: str, turn_id: str, found: List[str], act: Optional[str], said: str,
-             redact, customer: Optional[str] = None) -> str:
-    """One JSON line for logs/flags.jsonl: who, the flags, the action, and the message redacted and cut short.
-    customer: "user:<id>" or "guest:<id>" (the cart owner key), so flags add up per customer across chats."""
-    return json.dumps({"at": at, "customer": customer, "thread_id": thread_id, "turn_id": turn_id, "flags": found,
-                       "action": act, "message": redact(said)[:200]}, ensure_ascii=False)
+             redact, customer: Optional[str] = None, answer: str = "", earlier: List[str] = (),
+             steps: List[dict] = (), nothing_fits: Optional[dict] = None) -> str:
+    """One JSON line for logs/flags.jsonl: who, the flags, the action, the message and answer (redacted, cut
+    short), the customer's earlier messages (to replay the whole chat as a test), why drafts were rejected, and
+    what the data didn't have. customer: "user:<id>" or "guest:<id>" (the cart owner key)."""
+    record = {"at": at, "customer": customer, "thread_id": thread_id, "turn_id": turn_id, "flags": found,
+              "action": act, "message": redact(said)[:200], "answer": redact(answer or "")[:400],
+              "context": [redact(m)[:200] for m in list(earlier)[-CONTEXT_TURNS:]]}
+    problems, missing = rejected(list(steps)), gaps(list(steps), nothing_fits)
+    if problems:
+        record["rejected"] = problems
+    if missing:
+        record["gaps"] = missing
+    return json.dumps(record, ensure_ascii=False)
 
 
 # ---------- review: `make flags`, GET /api/dev/flags ----------

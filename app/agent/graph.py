@@ -934,6 +934,7 @@ def format_response(state: State, config: RunnableConfig) -> dict:
     if switched:
         response["order_type_set"] = {k: switched[-1].get(k) for k in ("order_type_selected", "needs")}
     response["language"] = _reply_lang(state)  # for the caller's own fixed replies (the Confirm button's answer)
+    response["message_id"] = state["turn_id"]  # what a thumbs up / down refers to (POST /api/feedback)
     if _ready_review(state.get("tool_results") or []):
         response["review_ready"] = True  # the caller keeps a confirm token: the customer's "yes" places it
     # Keep only question + final answer in memory; drop tool calls/results and guard feedback.
@@ -966,6 +967,8 @@ def _flag(state: State, config: RunnableConfig, said: str, response: dict, faile
     earlier = [m.content for m in _past(state) if isinstance(m, HumanMessage) and isinstance(m.content, str)]
     found = flags.detect(said, earlier, state["steps"], state.get("plan"), fallback=bool(state.get("fallback")),
                          offline=bool(state.get("offline")), db_error=failed, retried=bool(state.get("retried")))
+    if state.get("nothing_fits") and flags.NO_MATCH not in found:
+        found.append(flags.NO_MATCH)  # "kuch khatta": the menu had nothing for the wish
     counts = flags.count(state.get("flag_counts"), found)
     act = flags.action(counts, found)
     lang = _lang_key(state.get("language") or "latin")
@@ -984,7 +987,8 @@ def _flag(state: State, config: RunnableConfig, said: str, response: dict, faile
     if found:
         c = config.get("configurable", {})
         _log_flags(flags.log_line(response["as_of"], c.get("thread_id", ""), state.get("turn_id", ""), found, act,
-                                  said, redact, c.get("customer")))
+                                  said, redact, c.get("customer"), response["answer"], earlier, state["steps"],
+                                  state.get("nothing_fits")))
         tracing.annotate({"chat.flags": ",".join(found), "chat.flag_action": act or ""})
     return {"found": found, "action": act, "state": {"flag_counts": counts, "closed": closed}}
 
